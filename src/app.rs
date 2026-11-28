@@ -587,14 +587,10 @@ impl Starlite {
             mini: crate::mini::Mini::new(),
         };
         app.yt_key_input = app.yt.api_key();
-        if let Some(h) = hwnd {
-            match YtPlayer::new(h, cc.egui_ctx.clone()) {
-                Ok(mut p) => {
-                    p.set_speed(app.fx.speed);
-                    app.ytp = Some(p);
-                }
-                Err(e) => app.toast(e),
-            }
+        if app.yt.enabled() {
+            app.start_youtube_player(&cc.egui_ctx);
+        } else if app.view == View::Explore {
+            app.view = app.home_view();
         }
         // Debug: STARLITE_DIALOG=1 opens the new-playlist dialog.
         if std::env::var("STARLITE_DIALOG").is_ok() {
@@ -635,7 +631,7 @@ impl Starlite {
             app.toast(concat!("Updated to Starlite ", env!("CARGO_PKG_VERSION")));
         }
         app.apply_theme(&cc.egui_ctx);
-        if app.yt.configured() {
+        if app.yt.enabled() && app.yt.configured() {
             app.load_explore(&cc.egui_ctx);
         }
         // Debug: STARLITE_ND_CONNECT / STARLITE_JF_CONNECT=url|user|password connect to a
@@ -666,6 +662,51 @@ impl Starlite {
     }
 
     // â”€â”€ Background jobs â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+    /// The page to fall back to: Explore, or Liked Music with YouTube off.
+    pub fn home_view(&self) -> View {
+        if self.yt.enabled() {
+            View::Explore
+        } else {
+            View::Playlist(LIKED_ID.into())
+        }
+    }
+
+    /// YouTube's player (a web view): only made while YouTube is on.
+    fn start_youtube_player(&mut self, ctx: &egui::Context) {
+        if self.ytp.is_some() {
+            return;
+        }
+        let Some(h) = self.hwnd else { return };
+        match YtPlayer::new(h, ctx.clone()) {
+            Ok(mut p) => {
+                p.set_speed(self.fx.speed);
+                self.ytp = Some(p);
+            }
+            Err(e) => self.toast(e),
+        }
+    }
+
+    /// Settings → YouTube → the switch. Off closes YouTube's player (and the
+    /// web view's memory with it); on starts it again and loads Explore.
+    pub fn set_youtube(&mut self, ctx: &egui::Context, on: bool) {
+        self.yt.set_enabled(on);
+        if on {
+            self.start_youtube_player(ctx);
+            if self.yt.configured() && !self.explore.loaded {
+                self.load_explore(ctx);
+            }
+        } else {
+            if self.now.as_ref().is_some_and(|t| t.youtube_id().is_some()) {
+                self.now = None;
+            }
+            self.ytp = None;
+            self.explore = ExploreState::default();
+            if self.remote.as_ref().is_some_and(|r| r.server.is_none()) {
+                self.remote = None;
+            }
+        }
+    }
 
     pub fn load_explore(&mut self, ctx: &egui::Context) {
         if self.explore.loading {
@@ -984,6 +1025,7 @@ impl Starlite {
             let vol = self.player.effective_volume();
             match self.ytp.as_mut() {
                 Some(p) => p.load(id, vol),
+                None if !self.yt.enabled() => self.toast("YouTube is turned off (Settings → YouTube)"),
                 None => self.toast("The YouTube player isn't available (WebView2 missing?)"),
             }
         } else {
@@ -1229,8 +1271,10 @@ impl Starlite {
         let items = &self.nav.items;
         let bottom = self.nav.bottom();
         // Servers only show while they're connected.
+        let yt_on = self.yt.enabled();
         let shown = |it: &NavItem| match it {
             NavItem::Server(s) => self.server_connected(*s).is_some(),
+            NavItem::Explore => yt_on,
             NavItem::Bottom => false,
             _ => true,
         };

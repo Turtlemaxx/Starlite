@@ -39,6 +39,7 @@ impl Starlite {
     #[allow(clippy::too_many_arguments)]
     pub fn draw_page(&mut self, ui: &mut Ui, icons: &mut Icons, els: &mut Vec<El>, ppp: f32, dt: f32, content: Rect, animating: &mut bool) {
         match self.view.clone() {
+            View::Explore if !self.yt.enabled() => self.view = self.home_view(),
             View::Explore => self.explore_page(ui, icons, els, ppp, dt, content, animating),
             View::Settings => self.settings_page(ui, icons, els, ppp, content),
             View::Playlist(id) => self.local_playlist_page(ui, icons, els, ppp, content, &id),
@@ -252,7 +253,7 @@ impl Starlite {
             let k = if id == LIKED_ID { PlKind::Liked } else { PlKind::User(id.to_string()) };
             (k, p.name.clone(), Header::Local(p.cover.clone()), p.tracks.clone())
         } else {
-            self.view = View::Explore;
+            self.view = self.home_view();
             return;
         };
         let sub = format!("{} song{}", tracks.len(), if tracks.len() == 1 { "" } else { "s" });
@@ -261,7 +262,7 @@ impl Starlite {
 
     fn yt_playlist_page(&mut self, ui: &mut Ui, icons: &mut Icons, els: &mut Vec<El>, ppp: f32, content: Rect, animating: &mut bool) {
         let Some(v) = self.remote.as_ref() else {
-            self.view = View::Explore;
+            self.view = self.home_view();
             return;
         };
         let pl = v.pl.clone();
@@ -345,7 +346,7 @@ impl Starlite {
                     self.sound.click();
                     let name = title.to_string();
                     self.lib.delete(id);
-                    self.view = View::Explore;
+                    self.view = self.home_view();
                     self.toast(format!("Deleted {name}"));
                     return;
                 }
@@ -647,6 +648,18 @@ impl Starlite {
         let theme = self.theme;
         let ctx = ui.ctx().clone();
         let p = ui.painter().clone();
+        // On / off: off means no Explore page and no YouTube player in the
+        // background (it's a whole web view, and takes memory).
+        let mut on = self.yt.enabled();
+        let mut g = crate::settings::Group::new(ui, els, theme, x0, y - 6.0, w, None);
+        if crate::settings::switch_row(ui, theme, &mut g, Id::new("yt_on"), "YouTube Explore", Some("Off: no Explore page, and YouTube's player doesn't run (saves memory)"), &mut on) {
+            self.sound.click();
+            self.set_youtube(&ctx, on);
+        }
+        let y = g.end(els, ppp) + 4.0;
+        if !on {
+            return y;
+        }
         p.text(pos2(x0, y), Align2::LEFT_TOP, "YouTube", font(13.0, "semibold"), theme.text_dim());
         let mut yy = y + 26.0;
 

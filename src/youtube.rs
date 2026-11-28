@@ -90,6 +90,10 @@ struct Saved {
     refresh: Option<String>,
     expires_at: u64,
     account: Option<String>,
+    /// YouTube turned off in Settings: no Explore page and no YouTube player
+    /// (its web view) running in the background.
+    #[serde(default)]
+    off: bool,
 }
 
 #[derive(Clone)]
@@ -249,6 +253,16 @@ impl YouTube {
     /// Whether "Sign in with Google" is available in this build.
     pub fn can_sign_in(&self) -> bool {
         Self::oauth_client().is_some()
+    }
+
+    /// Whether YouTube (Explore and its player) is on.
+    pub fn enabled(&self) -> bool {
+        !self.saved.lock().unwrap().off
+    }
+
+    pub fn set_enabled(&self, on: bool) {
+        self.saved.lock().unwrap().off = !on;
+        self.save();
     }
 
     pub fn configured(&self) -> bool {
