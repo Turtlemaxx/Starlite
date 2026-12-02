@@ -58,6 +58,8 @@ enum Cmd {
     Volume(f32),
     Speed(f32),
     Seek(u64),
+    /// Play through this output (None: the system's default).
+    Device(Option<String>),
 }
 
 pub struct Audio {
@@ -66,6 +68,50 @@ pub struct Audio {
     gen: AtomicU64,
     /// The sound settings the mixer reads.
     fx: Arc<FxShared>,
+}
+
+/// The sound outputs there are (their names).
+pub fn output_devices() -> Vec<String> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    rodio::cpal::default_host().output_devices().map(|it| it.filter_map(|d| d.name().ok()).collect()).unwrap_or_default()
+}
+
+/// The system's default output's name.
+pub fn default_device() -> Option<String> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    rodio::cpal::default_host().default_output_device().and_then(|d| d.name().ok())
+}
+
+pub fn find_device(name: &str) -> Option<rodio::cpal::Device> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    rodio::cpal::default_host().output_devices().ok()?.find(|d| d.name().ok().as_deref() == Some(name))
+}
+
+/// The mixer, shared so it can move to another output without stopping:
+/// each output pulls its sound through one of these.
+struct Tap(Arc<Mutex<Engine>>, u32);
+
+impl Iterator for Tap {
+    type Item = f32;
+    #[inline]
+    fn next(&mut self) -> Option<f32> {
+        self.0.lock().unwrap().next()
+    }
+}
+
+impl rodio::Source for Tap {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> u16 {
+        2
+    }
+    fn sample_rate(&self) -> u32 {
+        self.1
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// The sample rate the sound card runs at (the mixer works at it too, so
@@ -103,17 +149,25 @@ impl Audio {
             .spawn(move || {
                 let rate = device_rate();
                 let state = Arc::new(engine::State::default());
-                // The device and the mixer, opened when first needed (and
-                // again after a failure).
-                let mut out: Option<(OutputStream, Sink, Sender<engine::Cmd>)> = None;
-                let open = |volume: f32, speed: f32| -> Result<(OutputStream, Sink, Sender<engine::Cmd>), String> {
-                    let (stream, handle) = OutputStream::try_default().map_err(|e| format!("No audio device: {e}"))?;
+                // The mixer lives as long as Starlite; the output it plays
+                // through is opened when first needed (again after a failure,
+                // or for another output).
+                let (etx, erx) = channel::<engine::Cmd>();
+                let mixer = Arc::new(Mutex::new(Engine::new(erx, state.clone(), fxs.clone(), rate)));
+                let mut device = crate::output::OutputPrefs::load().device;
+                let mut out: Option<(OutputStream, Sink)> = None;
+                let open = |volume: f32, speed: f32, device: &Option<String>| -> Result<(OutputStream, Sink), String> {
+                    // The one picked in Settings, or the system's default (also when it's gone).
+                    let picked = device.as_deref().and_then(find_device).and_then(|d| OutputStream::try_from_device(&d).ok());
+                    let (stream, handle) = match picked {
+                        Some(s) => s,
+                        None => OutputStream::try_default().map_err(|e| format!("No audio device: {e}"))?,
+                    };
                     let sink = Sink::try_new(&handle).map_err(|e| e.to_string())?;
-                    let (etx, erx) = channel();
                     sink.set_volume(volume);
                     sink.set_speed(speed);
-                    sink.append(Engine::new(erx, state.clone(), fxs.clone(), rate));
-                    Ok((stream, sink, etx))
+                    sink.append(Tap(mixer.clone(), rate));
+                    Ok((stream, sink))
                 };
                 let mut current = 0u64;
                 // The song lined up in the mixer: (id, song).
@@ -148,7 +202,7 @@ impl Audio {
                             let lined_up = queued.take().filter(|(_, q)| q.id == t.id);
                             match (lined_up, &out) {
                                 // It's the song that was waiting: no loading needed.
-                                (Some((id, _)), Some((_, _, etx))) => {
+                                (Some((id, _)), Some(_)) => {
                                     current = id;
                                     let _ = etx.send(engine::Cmd::Skip);
                                     let _ = etx.send(engine::Cmd::Pause(false));
@@ -162,7 +216,7 @@ impl Audio {
                                     });
                                 }
                                 _ => {
-                                    if let Some((_, _, etx)) = &out {
+                                    if out.is_some() {
                                         let _ = etx.send(engine::Cmd::Stop);
                                     }
                                     set(&|s| {
@@ -187,9 +241,8 @@ impl Audio {
                             let started = (|| -> Result<Option<u64>, String> {
                                 let d = deck(g, bytes, dur)?;
                                 if out.is_none() {
-                                    out = Some(open(volume, speed)?);
+                                    out = Some(open(volume, speed, &device)?);
                                 }
-                                let (_, _, etx) = out.as_ref().unwrap();
                                 // The tags' length is exact; the decoder's is only a
                                 // fallback (it can be thrown off by embedded covers).
                                 let total = d.length_ms();
@@ -225,7 +278,7 @@ impl Audio {
                         Ok(Cmd::NextReady(after, id, t, bytes)) => {
                             let live = matches!(sh.lock().unwrap().status, Status::Playing | Status::Paused);
                             if after == current && live {
-                                if let (Ok(d), Some((_, _, etx))) = (deck(id, bytes, t.duration_ms), &out) {
+                                if let (Ok(d), Some(_)) = (deck(id, bytes, t.duration_ms), &out) {
                                     let _ = etx.send(engine::Cmd::Next(d));
                                     queued = Some((id, t));
                                 }
@@ -233,12 +286,12 @@ impl Audio {
                         }
                         Ok(Cmd::ClearNext) => {
                             queued = None;
-                            if let Some((_, _, etx)) = &out {
+                            if out.is_some() {
                                 let _ = etx.send(engine::Cmd::ClearNext);
                             }
                         }
                         Ok(Cmd::Pause) => {
-                            if let Some((_, _, etx)) = &out {
+                            if out.is_some() {
                                 let _ = etx.send(engine::Cmd::Pause(true));
                                 set(&|st| {
                                     if st.status == Status::Playing {
@@ -248,7 +301,7 @@ impl Audio {
                             }
                         }
                         Ok(Cmd::Resume) => {
-                            if let Some((_, _, etx)) = &out {
+                            if out.is_some() {
                                 let _ = etx.send(engine::Cmd::Pause(false));
                                 set(&|st| {
                                     if st.status == Status::Paused {
@@ -258,7 +311,7 @@ impl Audio {
                             }
                         }
                         Ok(Cmd::Stop) => {
-                            if let Some((_, _, etx)) = &out {
+                            if out.is_some() {
                                 let _ = etx.send(engine::Cmd::Stop);
                             }
                             current = 0;
@@ -266,7 +319,7 @@ impl Audio {
                             set(&|s| s.status = Status::Idle);
                         }
                         Ok(Cmd::Seek(ms)) => {
-                            if let Some((_, _, etx)) = &out {
+                            if out.is_some() {
                                 let _ = etx.send(engine::Cmd::Seek(ms));
                                 seek_hold = Some((ms, Instant::now()));
                                 set(&|st| {
@@ -277,15 +330,27 @@ impl Audio {
                         }
                         Ok(Cmd::Speed(v)) => {
                             speed = v;
-                            if let Some((_, sink, _)) = &out {
+                            if let Some((_, sink)) = &out {
                                 sink.set_speed(v);
                             }
                             set(&|st| st.speed = v);
                         }
                         Ok(Cmd::Volume(v)) => {
                             volume = v;
-                            if let Some((_, sink, _)) = &out {
+                            if let Some((_, sink)) = &out {
                                 sink.set_volume(v);
+                            }
+                        }
+                        Ok(Cmd::Device(d)) => {
+                            device = d;
+                            // Move over: close the old output first (only one
+                            // may pull from the mixer), then open the new one.
+                            // What plays carries on where it was.
+                            if out.take().is_some() {
+                                match open(volume, speed, &device) {
+                                    Ok(o) => out = Some(o),
+                                    Err(e) => set(&|s| s.status = Status::Error(e.clone())),
+                                }
                             }
                         }
                         Err(RecvTimeoutError::Timeout) => {}
@@ -393,6 +458,11 @@ impl Audio {
 
     pub fn set_volume(&self, v: f32) {
         let _ = self.tx.send(Cmd::Volume(v));
+    }
+
+    /// Play through this output (None: the system's default).
+    pub fn set_device(&self, d: Option<String>) {
+        let _ = self.tx.send(Cmd::Device(d));
     }
 
     pub fn status(&self) -> Status {

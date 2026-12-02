@@ -1,6 +1,6 @@
 [package]
 name = "starlite"
-version = "0.3.6"
+version = "0.3.7"
 edition = "2021"
 description = "Starlite - a liquid-glass music player"
 
@@ -23,6 +23,8 @@ md-5 = "0.10"
 discord-rich-presence = "1.1"
 getrandom = "0.2"
 lofty = "0.25"
+# The keyboard's media keys and Windows' / Linux's media controls.
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

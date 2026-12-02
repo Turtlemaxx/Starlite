@@ -90,6 +90,8 @@ pub enum Action {
     ToggleFullscreen,
     /// Open the speed / bass dropdown above this point.
     Sound(Pos2),
+    /// Open the audio output dropup above this point.
+    Output(Pos2),
 }
 
 pub struct Player {
@@ -266,8 +268,8 @@ impl Player {
 
         // ── Transport (center) ──────────────────────────────────────
         // Centred, but pushed left when the bar is too narrow for the right
-        // cluster (its leftmost button, speed & bass, sits 392 pt from the right end).
-        let cx = bar.center().x.min(bar.right() - 392.0 - 17.0 - 12.0 - 82.0);
+        // cluster (its leftmost button, audio output, sits 430 pt from the right end).
+        let cx = bar.center().x.min(bar.right() - 392.0 - 38.0 - 17.0 - 12.0 - 82.0);
         let play_resp = round_button(ui, id.with("play"), pos2(cx, cy), 46.0, 1.0, 0.25, ppp, els, has_track);
         let prev_resp = round_button(ui, id.with("prev"), pos2(cx - 62.0, cy), 40.0, 0.0, 0.0, ppp, els, has_track);
         let next_resp = round_button(ui, id.with("next"), pos2(cx + 62.0, cy), 40.0, 0.0, 0.0, ppp, els, has_track);
@@ -422,8 +424,8 @@ impl Player {
             slot_x -= 38.0;
             Some(c)
         };
-        let (dl_c, add_c, like_c, loop_c, fx_c) = (slot("download"), slot("add"), slot("like"), slot("loop"), slot("fx"));
-        for c in [dl_c, add_c, like_c, loop_c, fx_c].into_iter().flatten() {
+        let (dl_c, add_c, like_c, loop_c, fx_c, out_c) = (slot("download"), slot("add"), slot("like"), slot("loop"), slot("fx"), slot("output"));
+        for c in [dl_c, add_c, like_c, loop_c, fx_c, out_c].into_iter().flatten() {
             ctl.push(Rect::from_center_size(c, Vec2::splat(34.0)));
         }
 
@@ -487,6 +489,14 @@ impl Player {
                 out.actions.push(Action::Sound(fx_c));
             }
             icons.paint(ui, "sliders-horizontal", fx_c, 17.0, if now.fx_on { accent } else { dim });
+        }
+        if let Some(out_c) = out_c {
+            // Where the sound goes.
+            if round_button(ui, id.with("output"), out_c, 34.0, 0.0, 0.0, ppp, els, true).on_hover_text("Audio output").clicked() {
+                out.clicked = true;
+                out.actions.push(Action::Output(out_c));
+            }
+            icons.paint(ui, "speaker", out_c, 17.0, dim);
         }
         self.controls = ctl;
         out
@@ -554,7 +564,7 @@ mod tests {
     #[test]
     fn clicking_a_button_does_not_seek() {
         // The next button sits 62 pt right of the bar's centre.
-        let p = pos2(BAR.center().x.min(BAR.right() - 503.0) + 62.0, BAR.center().y);
+        let p = pos2(BAR.center().x.min(BAR.right() - 541.0) + 62.0, BAR.center().y);
         let acts = click(p);
         assert!(acts.iter().any(|a| matches!(a, Action::Next)), "next pressed");
         assert!(!acts.iter().any(|a| matches!(a, Action::Seek(_))), "no seek");

@@ -134,11 +134,21 @@ fn synth_page() -> Vec<f32> {
 
 impl Sound {
     pub fn new() -> Self {
-        let (stream, handle) = match OutputStream::try_default() {
+        let (stream, handle) = match crate::output::open_stream() {
             Ok((s, h)) => (Some(s), Some(h)),
             Err(_) => (None, None),
         };
         Self { _stream: stream, handle, click: (1, RATE, synth_click()), page: synth_page() }
+    }
+
+    /// Plays through the output picked now (it was changed).
+    pub fn reopen(&mut self) {
+        self.handle = None;
+        self._stream = None;
+        if let Ok((s, h)) = crate::output::open_stream() {
+            self._stream = Some(s);
+            self.handle = Some(h);
+        }
     }
 
     /// Picks the click sound. A file that can't be used leaves the click as

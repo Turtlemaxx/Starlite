@@ -380,7 +380,7 @@ impl Starlite {
                 APPEARANCE => self.appearance_page(ui, icons, els, ppp, x, y, w),
                 LAYOUT => self.layout_page(ui, els, ppp, x, y, w),
                 MINI => self.mini_page(ui, icons, els, ppp, x, y, w),
-                PLAYBACK => self.playback_page(ui, els, ppp, x, y, w),
+                PLAYBACK => self.playback_page(ui, icons, els, ppp, x, y, w),
                 EFFECTS => self.effects_page(ui, els, ppp, x, y, w),
                 _ => self.general_page(ui, icons, els, ppp, x, y, w),
             };

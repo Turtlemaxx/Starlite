@@ -89,8 +89,10 @@ impl Starlite {
     /// Settings → Playback: crossfade, lyrics, and how songs come from
     /// Navidrome / Jellyfin.
     #[allow(clippy::too_many_arguments)]
-    pub fn playback_page(&mut self, ui: &mut Ui, els: &mut Vec<El>, ppp: f32, x: f32, y: f32, w: f32) -> f32 {
+    pub fn playback_page(&mut self, ui: &mut Ui, icons: &mut crate::icons::Icons, els: &mut Vec<El>, ppp: f32, x: f32, y: f32, w: f32) -> f32 {
         let theme = self.theme;
+        // Where the sound goes (also in the player bar).
+        let y = self.output_settings(ui, icons, els, ppp, x, y, w);
         let mut g = Group::new(ui, els, theme, x, y, w, None);
         let s = Slide { min: 0.0, max: CROSSFADE_MAX, neutral: 0.0, step: 0.5, marks: 2.0 };
         let (v, changed, released) = self.slider_row(ui, &mut g, "crossfade", "Crossfade", self.fx.crossfade, &s, &crossfade_text);

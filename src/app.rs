@@ -167,6 +167,8 @@ pub struct Starlite {
     pub dprefs: crate::discord::DiscordPrefs,
     pub dc_id_input: String,
     pub ytp: Option<YtPlayer>,
+    /// Media keys and the system's media controls.
+    pub media: crate::media::Media,
     /// The song that's playing (or loading / paused), from any source.
     pub now: Option<Track>,
     pub yt_busy: bool,
@@ -211,6 +213,10 @@ pub struct Starlite {
     pub dialog: Option<Dialog>,
     pub popover: Option<Popover>,
     pub fx_pop: Option<FxPop>,
+    /// The audio output: the one picked, the ones there are, the dropup.
+    pub out_prefs: crate::output::OutputPrefs,
+    pub outputs: crate::output::Outputs,
+    pub out_pop: Option<crate::output::OutPop>,
     pub nd_menu: Option<NdMenu>,
     /// Goes up every time a song starts playing (also the same one again).
     pub play_serial: u64,
@@ -520,6 +526,7 @@ impl Starlite {
             dc_id_input: crate::discord::DiscordPrefs::load().app_id,
             dprefs: crate::discord::DiscordPrefs::load(),
             ytp: None,
+            media: crate::media::Media::new(hwnd, cc.egui_ctx.clone()),
             now: None,
             yt_busy: false,
             yt_status: None,
@@ -554,6 +561,9 @@ impl Starlite {
             dialog: None,
             popover: None,
             fx_pop: None,
+            out_prefs: crate::output::OutputPrefs::load(),
+            outputs: crate::output::Outputs::default(),
+            out_pop: None,
             nd_menu: None,
             play_serial: 0,
             lined_up: None,
@@ -1141,7 +1151,7 @@ impl Starlite {
 
     /// A dropdown or dialog is open: the page under it must not react.
     pub fn overlay_open(&self) -> bool {
-        self.fx_pop.is_some() || self.popover.is_some() || self.dialog.is_some() || self.nd_menu.is_some() || self.color_pick.is_some() || self.updater.open || self.welcome.is_some() || self.font_menu.is_some()
+        self.fx_pop.is_some() || self.out_pop.is_some() || self.popover.is_some() || self.dialog.is_some() || self.nd_menu.is_some() || self.color_pick.is_some() || self.updater.open || self.welcome.is_some() || self.font_menu.is_some()
     }
 
     pub fn now_is_youtube(&self) -> bool {
@@ -2190,6 +2200,39 @@ impl Starlite {
         }
     }
 
+    /// The keyboard's media keys, the system's media controls, and the space
+    /// bar (when nothing is being typed): play / pause, next, previous.
+    fn media_keys(&mut self, ctx: &egui::Context) {
+        let playing = matches!(self.playback_status(), Status::Playing | Status::Loading);
+        let mut actions: Vec<Action> = self
+            .media
+            .keys()
+            .into_iter()
+            .filter_map(|k| match k {
+                crate::media::Key::Toggle => Some(Action::TogglePlay),
+                crate::media::Key::Play => (!playing).then_some(Action::TogglePlay),
+                crate::media::Key::Pause => playing.then_some(Action::TogglePlay),
+                crate::media::Key::Next => Some(Action::Next),
+                crate::media::Key::Prev => Some(Action::Prev),
+            })
+            .collect();
+        if !ctx.wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
+            actions.push(Action::TogglePlay);
+        }
+        if !actions.is_empty() {
+            let now = self.now.clone();
+            self.run_actions(ctx, actions, now);
+        }
+        // What the system shows (Windows' media overlay, Linux's MPRIS).
+        let state = match self.playback_status() {
+            _ if self.now.is_none() => None,
+            Status::Playing | Status::Loading => Some(true),
+            _ => Some(false),
+        };
+        let now = self.now.clone();
+        self.media.show(now.as_ref(), state);
+    }
+
     /// Runs player actions (from the bar or the mini player).
     pub fn run_actions(&mut self, ctx: &egui::Context, actions: Vec<Action>, track: Option<Track>) {
         for a in actions {
@@ -2233,9 +2276,16 @@ impl Starlite {
                     self.fullscreen = !self.fullscreen && self.now.is_some();
                     self.popover = None;
                     self.fx_pop = None;
+                    self.out_pop = None;
+                }
+                Action::Output(anchor) => {
+                    self.popover = None;
+                    self.fx_pop = None;
+                    self.out_pop = Some(crate::output::OutPop { anchor, open_t: 0.0 });
                 }
                 Action::Sound(anchor) => {
                     self.popover = None;
+                    self.out_pop = None;
                     self.fx_pop = Some(FxPop { anchor, open_t: 0.0, shown: [self.fx.speed, self.fx.bass], ticked: [self.fx.speed, self.fx.bass], tick_at: 0.0 });
                 }
                 Action::Volume(v) => {
@@ -2272,6 +2322,7 @@ impl eframe::App for Starlite {
 
         self.poll_jobs(ctx);
         self.updater.tick(ctx);
+        self.media_keys(ctx);
         self.bg_clock += dt as f64 * self.look.motion_speed as f64;
         // Advanced â†’ Accent â†’ From the cover: the most colourful of its colours.
         if self.look.accent_from == crate::theme::AccentFrom::Album {
@@ -2513,6 +2564,9 @@ impl eframe::App for Starlite {
             // Overlays draw last, over the finished UI.
             if self.fx_pop.is_some() {
                 self.draw_fx_popover(ui, ppp, dt, full, time, nav_w, &mut animating);
+            }
+            if self.out_pop.is_some() {
+                self.draw_output_popover(ui, &mut icons, ppp, dt, full, time, nav_w, &mut animating);
             }
             if self.popover.is_some() {
                 self.draw_popover(ui, &mut icons, ppp, dt, full, time, nav_w, &mut animating);

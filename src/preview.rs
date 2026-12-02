@@ -78,6 +78,8 @@ impl Preview {
             .spawn(move || {
                 // Opened on first use, so an app that never previews holds no second output.
                 let mut device: Option<Result<(OutputStream, rodio::OutputStreamHandle), String>> = None;
+                // The output it was opened on (the picked one can change).
+                let mut opened_for: Option<String> = None;
                 let mut sink: Option<(Sink, Arc<AtomicBool>)> = None;
                 let mut fading: Vec<(Sink, Instant)> = Vec::new();
                 let mut volume = 0.7f32;
@@ -94,10 +96,14 @@ impl Preview {
                                 fading.push((s, Instant::now()));
                             }
                             // A sound device that failed to open is tried again next time.
-                            if device.as_ref().is_some_and(|d| d.is_err()) {
+                            // So is one on another output than the one picked now.
+                            let want = crate::output::picked();
+                            if device.as_ref().is_some_and(|d| d.is_err()) || (device.is_some() && opened_for != want) {
+                                fading.clear();
                                 device = None;
                             }
-                            let dev = device.get_or_insert_with(|| OutputStream::try_default().map_err(|e| e.to_string()));
+                            opened_for = want;
+                            let dev = device.get_or_insert_with(crate::output::open_stream);
                             let Ok((_, handle)) = dev.as_ref() else { continue };
                             let Ok(s) = Sink::try_new(handle) else { continue };
                             let stop = Arc::new(AtomicBool::new(false));

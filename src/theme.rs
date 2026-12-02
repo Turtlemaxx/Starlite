@@ -117,7 +117,7 @@ impl RowSize {
 }
 
 /// The player bar's buttons that can be hidden (right to left).
-pub const BAR_BUTTONS: [(&str, &str); 5] = [("download", "Download"), ("add", "Add to playlist"), ("like", "Like"), ("loop", "Loop"), ("fx", "Speed and bass")];
+pub const BAR_BUTTONS: [(&str, &str); 6] = [("download", "Download"), ("add", "Add to playlist"), ("like", "Like"), ("loop", "Loop"), ("fx", "Speed and bass"), ("output", "Audio output")];
 
 /// How the window looks (look.json): the panel style, and what the
 /// Advanced part of Settings → Appearance changes. `None`: the look's own.
