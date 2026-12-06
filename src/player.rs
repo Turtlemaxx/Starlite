@@ -92,6 +92,8 @@ pub enum Action {
     Sound(Pos2),
     /// Open the audio output dropup above this point.
     Output(Pos2),
+    /// Show this artist's songs.
+    Artist(String),
 }
 
 pub struct Player {
@@ -326,11 +328,14 @@ impl Player {
             Some(t) => {
                 cover(ui, icons, art, t.artwork.as_deref(), 10.0, "disc-3", theme);
                 let title_r = text_trunc(p, pos2(tx, cy - 9.0), Align2::LEFT_CENTER, &t.title, FontId::new(14.0, FontFamily::Name("semibold".into())), fg, text_w);
-                let sub = match t.source_name() {
-                    Some(src) => format!("{} · {src}", t.artist),
-                    None => t.artist.clone(),
-                };
-                text_trunc(p, pos2(tx, cy + 10.0), Align2::LEFT_CENTER, &sub, FontId::proportional(12.5), dim, text_w);
+                // Each artist's name opens their songs.
+                let suffix = t.source_name().map(|s| format!(" · {s}")).unwrap_or_default();
+                let (who, rects) = crate::widgets::artist_links(ui, id.with("artist"), pos2(tx, cy + 10.0), &t.artist, &suffix, FontId::proportional(12.5), dim, fg, text_w);
+                ctl.extend(rects);
+                if let Some(name) = who {
+                    out.clicked = true;
+                    out.actions.push(Action::Artist(name));
+                }
                 if let Some(link) = &t.permalink {
                     ctl.push(title_r);
                     let r = ui.interact(title_r, id.with("title"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("Open on {}", t.source_name().unwrap_or("the web")));

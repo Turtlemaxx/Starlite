@@ -2,6 +2,7 @@
 
 mod app;
 mod appearance;
+mod artists;
 mod audio;
 mod blur;
 mod css;
@@ -12,11 +13,13 @@ mod engine;
 mod fx;
 mod fxpanel;
 mod glass;
+mod hub;
 mod icons;
 mod jellyfin;
 mod lastfm;
 mod library;
 mod logo;
+mod lfmstats;
 mod lyrics;
 mod media;
 mod m3u;
@@ -33,6 +36,7 @@ mod services;
 mod settings;
 mod shelf;
 mod sound;
+mod stats;
 mod soundpage;
 mod stream;
 mod theme;
@@ -58,8 +62,17 @@ fn main() -> Result<(), eframe::Error> {
         // GTK (the YouTube player) would still find Wayland's default socket.
         std::env::set_var("GDK_BACKEND", "x11");
     }
+    // Debug: STARLITE_POS=x,y opens the window there (tests park it off-screen).
+    let pos = std::env::var("STARLITE_POS").ok().and_then(|v| {
+        let (x, y) = v.split_once(',')?;
+        Some(egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?))
+    });
+    let mut viewport = egui::ViewportBuilder::default();
+    if let Some(p) = pos {
+        viewport = viewport.with_position(p);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+        viewport: viewport
             .with_title("Starlite")
             .with_app_id("starlite")
             .with_icon(std::sync::Arc::new(logo::window_icon()))

@@ -29,22 +29,26 @@ void main() {
     float lod = u_amount * 3.4;
     vec2 px = exp2(lod) / u_size;
     vec2 lo = 0.5 / u_size, hi = 1.0 - lo;
-    // A disc of samples on a golden-angle spiral, gaussian weighted.
-    vec3 acc = textureLod(u_src, uv, lod).rgb;
+    // A disc of samples on a golden-angle spiral, gaussian weighted. With
+    // alpha: where the window is see-through (Glass on a plain theme) the
+    // frame is transparent, and has to stay so (as opaque it'd be black).
+    vec4 acc = textureLod(u_src, uv, lod);
     float wsum = 1.0;
     for (int i = 0; i < 24; i++) {
         float r = sqrt((float(i) + 0.5) / 24.0) * 2.6;
         float a = float(i) * 2.39996;
         float w = exp(-r * r * 0.35);
-        acc += textureLod(u_src, clamp(uv + vec2(cos(a), sin(a)) * r * px, lo, hi), lod).rgb * w;
+        acc += textureLod(u_src, clamp(uv + vec2(cos(a), sin(a)) * r * px, lo, hi), lod) * w;
         wsum += w;
     }
-    vec3 blurred = mix(acc / wsum, u_tint.rgb, u_tint.a * u_amount);
-    vec3 sharp = textureLod(u_src, uv, 0.0).rgb;
+    // (Colours are premultiplied by alpha: the tint is too.)
+    vec4 blurred = acc / wsum;
+    blurred.rgb = mix(blurred.rgb, u_tint.rgb * blurred.a, u_tint.a * u_amount);
+    vec4 sharp = textureLod(u_src, uv, 0.0);
     vec2 e = min(q, u_size - q);
     float edge = clamp(min(e.x, e.y) / max(u_feather, 1.0), 0.0, 1.0);
     edge = edge * edge * (3.0 - 2.0 * edge);
-    o = vec4(mix(sharp, blurred, clamp(u_amount * 1.6, 0.0, 1.0) * edge), 1.0);
+    o = mix(sharp, blurred, clamp(u_amount * 1.6, 0.0, 1.0) * edge);
 }
 "#;
 

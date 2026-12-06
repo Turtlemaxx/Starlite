@@ -11,6 +11,8 @@ use crate::stream::Server;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum NavItem {
+    /// Your statistics, most played, recent, server playlists.
+    Hub,
     Explore,
     /// Shown while that server is connected.
     Server(Server),
@@ -34,7 +36,7 @@ pub struct NavPrefs {
 impl Default for NavPrefs {
     fn default() -> Self {
         use NavItem::*;
-        Self { items: vec![Explore, Server(crate::stream::Server::Navidrome), Server(crate::stream::Server::Jellyfin), Header("Playlists".into()), Bottom, Liked, Downloaded] }
+        Self { items: vec![Hub, Explore, Server(crate::stream::Server::Navidrome), Server(crate::stream::Server::Jellyfin), Header("Playlists".into()), Bottom, Liked, Downloaded] }
     }
 }
 
@@ -85,10 +87,14 @@ impl NavPrefs {
         if !self.items.contains(&Bottom) {
             self.items.push(Bottom);
         }
+        // The Hub goes first.
+        if !self.items.contains(&Hub) {
+            self.items.insert(0, Hub);
+        }
         for fixed in [Explore, Server(crate::stream::Server::Navidrome), Server(crate::stream::Server::Jellyfin)] {
             if !self.items.contains(&fixed) {
                 // In front, after the fixed ones already there.
-                let at = self.items.iter().take_while(|i| matches!(i, Explore | Server(_))).count();
+                let at = self.items.iter().take_while(|i| matches!(i, Hub | Explore | Server(_))).count();
                 self.items.insert(at, fixed);
             }
         }
@@ -184,7 +190,7 @@ mod tests {
     fn the_default_is_the_sidebar_as_it_was() {
         let mut n = NavPrefs::default();
         assert!(n.sync(&lib(&["a", "b"])));
-        assert_eq!(n.items, vec![Explore, Server(crate::stream::Server::Navidrome), Server(crate::stream::Server::Jellyfin), Header("Playlists".into()), pl("a"), pl("b"), Bottom, Liked, Downloaded]);
+        assert_eq!(n.items, vec![Hub, Explore, Server(crate::stream::Server::Navidrome), Server(crate::stream::Server::Jellyfin), Header("Playlists".into()), pl("a"), pl("b"), Bottom, Liked, Downloaded]);
         // Nothing to do the second time.
         assert!(!n.sync(&lib(&["a", "b"])));
     }
@@ -198,7 +204,7 @@ mod tests {
         // New ones follow the last playlist; the fixed entries are back, once each.
         assert_eq!(
             n.items,
-            vec![Explore, Server(crate::stream::Server::Navidrome), Server(crate::stream::Server::Jellyfin), Header("Chill".into()), pl("a"), Header("Loud".into()), pl("b"), pl("c"), Link(crate::stream::Server::Jellyfin, "j".into()), Liked, Bottom, Downloaded]
+            vec![Hub, Explore, Server(crate::stream::Server::Navidrome), Server(crate::stream::Server::Jellyfin), Header("Chill".into()), pl("a"), Header("Loud".into()), pl("b"), pl("c"), Link(crate::stream::Server::Jellyfin, "j".into()), Liked, Bottom, Downloaded]
         );
     }
 
@@ -221,12 +227,12 @@ mod tests {
     #[test]
     fn new_playlists_can_go_under_a_chosen_category() {
         let (nd, jf) = (Server(crate::stream::Server::Navidrome), Server(crate::stream::Server::Jellyfin));
-        let mut n = NavPrefs { items: vec![Explore, nd, jf, Header("A".into()), pl("a1"), Header("B".into()), pl("b1"), Bottom, Liked, Downloaded] };
+        let mut n = NavPrefs { items: vec![Hub, Explore, nd, jf, Header("A".into()), pl("a1"), Header("B".into()), pl("b1"), Bottom, Liked, Downloaded] };
         n.sync(&lib(&["a1", "b1", "new"]));
         // By itself it follows the last playlist.
-        assert_eq!(n.items[7], pl("new"));
-        n.place_under(3, pl("new"));
-        assert_eq!(n.items[3..7], [Header("A".into()), pl("a1"), pl("new"), Header("B".into())]);
+        assert_eq!(n.items[8], pl("new"));
+        n.place_under(4, pl("new"));
+        assert_eq!(n.items[4..8], [Header("A".into()), pl("a1"), pl("new"), Header("B".into())]);
         let h = n.add_header("Later");
         assert_eq!((n.items[h].clone(), n.items[h + 1].clone()), (Header("Later".into()), Bottom));
     }

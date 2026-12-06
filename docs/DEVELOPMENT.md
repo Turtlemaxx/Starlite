@@ -328,6 +328,11 @@ also MIT via Feather. They're free for public and commercial use, as long as
 | `STARLITE_NODESKTOP=1` | Glass on a plain theme without the see-through window |
 | `STARLITE_MINI_OPEN=1` | keep the mini player expanded |
 | `STARLITE_MINI_EDIT=1` | start in the mini player's customize mode |
+| `STARLITE_PAGE=hub\|explore` | open on the Hub (the default) or Explore |
+| `STARLITE_ARTIST=<name>` | open that artist's page |
+| `STARLITE_HUB_SCROLL=<points>` | start the Hub scrolled down that far |
+| `STARLITE_POS=x,y` | open the window there (tests park it off-screen) |
+| `STARLITE_SILENT=1` | play at volume 0 while the player bar shows its normal volume (pictures) |
 | `STARLITE_PAGE=navidrome` | open on the Navidrome page |
 | `STARLITE_ND_CONNECT=url\|user\|password` | connect to a (test) Navidrome server at start |
 | `STARLITE_ND_PLAY=<n>` | open the first Navidrome playlist and play song n |

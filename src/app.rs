@@ -35,6 +35,9 @@ pub const VIDEO: [f32; 2] = [356.0, 200.0];
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum View {
+    Hub,
+    /// Every song by or with an artist.
+    Artist(String),
     Explore,
     Settings,
     /// A local playlist (incl. Liked / Downloaded) by id.
@@ -47,6 +50,7 @@ pub enum View {
 
 #[derive(Clone, PartialEq, Debug)]
 enum NavKey {
+    Hub,
     Explore,
     Server(Server),
     Playlist(String),
@@ -213,17 +217,22 @@ pub struct Starlite {
     pub dialog: Option<Dialog>,
     pub popover: Option<Popover>,
     pub fx_pop: Option<FxPop>,
+    /// Listening statistics, and the Hub page's state.
+    pub stats: crate::stats::Stats,
+    pub hub: crate::hub::HubState,
     /// The audio output: the one picked, the ones there are, the dropup.
     pub out_prefs: crate::output::OutputPrefs,
     pub outputs: crate::output::Outputs,
     pub out_pop: Option<crate::output::OutPop>,
+    /// The artist page that's open.
+    pub artist: Option<crate::artists::ArtistPage>,
     pub nd_menu: Option<NdMenu>,
     /// Goes up every time a song starts playing (also the same one again).
     pub play_serial: u64,
     /// The song lined up to follow the current one: (audio serial it follows, its place in the queue, its id).
     pub lined_up: Option<(u64, usize, String)>,
     pub sound_ui: crate::soundpage::SoundUi,
-    /// The service picked in Settings â†’ Services.
+    /// The service picked in Settings → Services.
     pub service_sel: usize,
     /// The welcome window of the first start.
     pub welcome: Option<crate::services::Welcome>,
@@ -520,7 +529,7 @@ impl Starlite {
             jf: Arc::new(crate::jellyfin::Jellyfin::load()),
             jfst: NdState::default(),
             stream: crate::stream::StreamPrefs::load(),
-            // Debug: STARLITE_SETTINGS_TAB=0..11 opens that Settings page.
+            // Debug: STARLITE_SETTINGS_TAB=0..12 opens that Settings page.
             settings_tab: std::env::var("STARLITE_SETTINGS_TAB").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             discord: crate::discord::Discord::start(),
             dc_id_input: crate::discord::DiscordPrefs::load().app_id,
@@ -539,7 +548,8 @@ impl Starlite {
                 Ok("downloaded") => View::Playlist(DOWNLOADED_ID.into()),
                 Ok("navidrome") => View::Server(Server::Navidrome),
                 Ok("jellyfin") => View::Server(Server::Jellyfin),
-                _ => View::Explore,
+                Ok("explore") => View::Explore,
+                _ => View::Hub,
             },
             sel: None,
             sel_v: 0.0,
@@ -561,9 +571,12 @@ impl Starlite {
             dialog: None,
             popover: None,
             fx_pop: None,
+            stats: crate::stats::Stats::load(),
+            hub: crate::hub::HubState::default(),
             out_prefs: crate::output::OutputPrefs::load(),
             outputs: crate::output::Outputs::default(),
             out_pop: None,
+            artist: None,
             nd_menu: None,
             play_serial: 0,
             lined_up: None,
@@ -656,6 +669,10 @@ impl Starlite {
                 app.connect_server(&cc.egui_ctx, srv);
             }
         }
+        // Debug: STARLITE_ARTIST=<name> opens that artist's page.
+        if let Ok(name) = std::env::var("STARLITE_ARTIST") {
+            app.open_artist(&cc.egui_ctx, &name);
+        }
         // Debug: STARLITE_YT_VIDEO=<id> starts that YouTube video.
         if let Ok(id) = std::env::var("STARLITE_YT_VIDEO") {
             let t = Track { id: format!("youtube:{id}"), title: "YouTube test".into(), artist: "YouTube".into(), album: None, artwork: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")), permalink: Some(format!("https://www.youtube.com/watch?v={id}")), duration_ms: 0, source: crate::library::Source::YouTube { video_id: id } };
@@ -671,15 +688,11 @@ impl Starlite {
         }
     }
 
-    // â”€â”€ Background jobs â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Background jobs ────────────────────────────────────────────
 
     /// The page to fall back to: Explore, or Liked Music with YouTube off.
     pub fn home_view(&self) -> View {
-        if self.yt.enabled() {
-            View::Explore
-        } else {
-            View::Playlist(LIKED_ID.into())
-        }
+        View::Hub
     }
 
     /// YouTube's player (a web view): only made while YouTube is on.
@@ -791,7 +804,7 @@ impl Starlite {
     }
 
     /// Loads the font in use: the Custom theme's CSS names one, else
-    /// Advanced â†’ Font, else Segoe UI.
+    /// Advanced → Font, else Segoe UI.
     pub fn refresh_fonts(&mut self, ctx: &egui::Context) {
         let want = if self.theme == Theme::Custom { self.css.font.clone() } else { None }.or_else(|| self.look.font.clone());
         if want != self.css_font.as_ref().map(|f| f.0.clone()) {
@@ -1015,7 +1028,7 @@ impl Starlite {
         }
     }
 
-    // â”€â”€ Playback â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Playback ───────────────────────────────────────────────────
 
     pub fn play_list(&mut self, list: Vec<Track>, i: usize) {
         if i >= list.len() {
@@ -1151,7 +1164,7 @@ impl Starlite {
 
     /// A dropdown or dialog is open: the page under it must not react.
     pub fn overlay_open(&self) -> bool {
-        self.fx_pop.is_some() || self.out_pop.is_some() || self.popover.is_some() || self.dialog.is_some() || self.nd_menu.is_some() || self.color_pick.is_some() || self.updater.open || self.welcome.is_some() || self.font_menu.is_some()
+        self.fx_pop.is_some() || self.out_pop.is_some() || self.hub.menu.is_some() || self.popover.is_some() || self.dialog.is_some() || self.nd_menu.is_some() || self.color_pick.is_some() || self.updater.open || self.welcome.is_some() || self.font_menu.is_some()
     }
 
     pub fn now_is_youtube(&self) -> bool {
@@ -1171,7 +1184,7 @@ impl Starlite {
             return;
         }
         self.yt_busy = true;
-        self.yt_status = Some((true, "Finish signing in in your browserâ€¦".into()));
+        self.yt_status = Some((true, "Finish signing in in your browser…".into()));
         let (yt, tx, ctx) = (self.yt.clone(), self.jobs_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let c2 = ctx.clone();
@@ -1268,7 +1281,7 @@ impl Starlite {
         self.dialog = Some(Dialog { name: String::new(), cover: Cover::Preset("disc-3".into()), error: None, open_t: 0.0, add_after, import: None, under: None });
     }
 
-    // â”€â”€ Navigation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Navigation ─────────────────────────────────────────────────
 
     fn nav_layout(&self, w: f32, h: f32, t: f32) -> NavLayout {
         use crate::nav::NavItem;
@@ -1289,6 +1302,7 @@ impl Starlite {
             _ => true,
         };
         let key = |it: &NavItem| match it {
+            NavItem::Hub => Some(NavKey::Hub),
             NavItem::Explore => Some(NavKey::Explore),
             NavItem::Server(s) => Some(NavKey::Server(*s)),
             NavItem::Liked => Some(NavKey::Liked),
@@ -1341,6 +1355,8 @@ impl Starlite {
 
     fn key_for_view(&self) -> Option<NavKey> {
         match &self.view {
+            View::Hub => Some(NavKey::Hub),
+            View::Artist(_) => None,
             View::Explore => Some(NavKey::Explore),
             View::Settings => Some(NavKey::Settings),
             View::Playlist(id) if id == LIKED_ID => Some(NavKey::Liked),
@@ -1524,6 +1540,7 @@ impl Starlite {
             }
 
             let name: String = match key {
+                NavKey::Hub => "Hub".into(),
                 NavKey::Explore => "Explore".into(),
                 NavKey::Server(s) => s.name().into(),
                 NavKey::Settings => "Settings".into(),
@@ -1541,6 +1558,7 @@ impl Starlite {
             let lead_c = pos2(lerp(rect.center().x, rect.left() + 22.0, t), rect.center().y);
             let clip = if in_list { lay.list_clip } else { full };
             let icon: Option<&'static str> = match key {
+                NavKey::Hub => Some("house"),
                 NavKey::Explore => Some("compass"),
                 NavKey::Server(s) => Some(s.icon()),
                 NavKey::Settings => Some("settings"),
@@ -1667,7 +1685,7 @@ impl Starlite {
             }
         }
 
-        // â”€â”€ Edits â”€â”€
+        // ── Edits ──
         if let Some(e) = self.nav_edit.as_mut() {
             let mut changed = false;
             if let Some(i) = drag_start {
@@ -1784,6 +1802,7 @@ impl Starlite {
         if let Some(k) = clicked {
             self.sound.click();
             self.view = match k {
+                NavKey::Hub => View::Hub,
                 NavKey::Explore => View::Explore,
                 NavKey::Server(s) => {
                     if self.server_connected(s).is_some() && !self.st(s).loaded {
@@ -1803,7 +1822,7 @@ impl Starlite {
         }
     }
 
-    // â”€â”€ Overlays â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Overlays ───────────────────────────────────────────────────
 
     pub fn base_frame(&self, full: Rect, ppp: f32, time: f32, nav_w: f32) -> Frame {
         // The Custom theme as drawn: its colours with the CSS on top.
@@ -1817,7 +1836,7 @@ impl Starlite {
         Frame {
             res: [full.width() * ppp, full.height() * ppp],
             ppp,
-            // Moving backgrounds run on their own clock (Advanced â†’ Motion speed).
+            // Moving backgrounds run on their own clock (Advanced → Motion speed).
             time: { let _ = time; self.bg_clock as f32 },
             theme: self.theme.shader_id(),
             els: [El::default(); MAX_EL],
@@ -1951,7 +1970,7 @@ impl Starlite {
         } else if let Some((n, missing)) = import {
             let mut s = format!("{n} song{} from the .m3u", if n == 1 { "" } else { "s" });
             if missing > 0 {
-                s += &format!(" Â· {missing} not found");
+                s += &format!(" · {missing} not found");
             }
             text_trunc(&p, pos2(name_rect.left(), name_rect.bottom() + 14.0), Align2::LEFT_CENTER, &s, font(12.0, "semibold"), dim, name_rect.width());
         }
@@ -2119,7 +2138,7 @@ impl Starlite {
                 }
             } else {
                 icons.paint(ui, "plus", c.center(), 17.0, fg);
-                p.text(pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, "New playlistâ€¦", font(13.5, "semibold"), fg);
+                p.text(pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, "New playlist…", font(13.5, "semibold"), fg);
                 if resp.clicked() {
                     new_pl = true;
                 }
@@ -2278,6 +2297,7 @@ impl Starlite {
                     self.fx_pop = None;
                     self.out_pop = None;
                 }
+                Action::Artist(name) => self.open_artist(ctx, &name),
                 Action::Output(anchor) => {
                     self.popover = None;
                     self.fx_pop = None;
@@ -2324,7 +2344,7 @@ impl eframe::App for Starlite {
         self.updater.tick(ctx);
         self.media_keys(ctx);
         self.bg_clock += dt as f64 * self.look.motion_speed as f64;
-        // Advanced â†’ Accent â†’ From the cover: the most colourful of its colours.
+        // Advanced → Accent → From the cover: the most colourful of its colours.
         if self.look.accent_from == crate::theme::AccentFrom::Album {
             crate::theme::set_accent(Some(cover_accent(&self.palette, self.theme.is_light())));
         }
@@ -2349,7 +2369,7 @@ impl eframe::App for Starlite {
             }
         }
         self.line_up_next();
-        // Playback events: song ended â†’ next; errors â†’ toast.
+        // Playback events: song ended → next; errors → toast.
         let finished = self.audio.finished();
         if finished != self.last_finished {
             self.last_finished = finished;
@@ -2568,6 +2588,9 @@ impl eframe::App for Starlite {
             if self.out_pop.is_some() {
                 self.draw_output_popover(ui, &mut icons, ppp, dt, full, time, nav_w, &mut animating);
             }
+            if self.hub.menu.is_some() {
+                self.draw_hub_menu(ui, &mut icons, ppp, dt, full, time, nav_w, &mut animating);
+            }
             if self.popover.is_some() {
                 self.draw_popover(ui, &mut icons, ppp, dt, full, time, nav_w, &mut animating);
             }
@@ -2673,6 +2696,10 @@ impl eframe::App for Starlite {
             // Last.fm: now playing, and a scrobble once enough of the song was heard.
             let heard = self.playback_status() == Status::Playing;
             self.lastfm.update(now.as_ref(), self.play_serial, heard, pos, dur);
+            // The Hub's statistics: what was really heard (unless switched off).
+            if self.hub.prefs.counting {
+                self.stats.update(now.as_ref(), self.play_serial, heard, pos, dur);
+            }
         }
 
         if !ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
@@ -2701,6 +2728,7 @@ impl eframe::App for Starlite {
 
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
         self.audio.stop();
+        self.stats.save();
         if let Some(gl) = gl {
             self.renderer.lock().unwrap().destroy(gl);
             if let Some(b) = self.shelf.blur_gl.lock().unwrap().as_ref() {

@@ -420,3 +420,49 @@ pub fn line_slider(ui: &Ui, id: Id, a: Pos2, b: Pos2, value: f32, s: &Slide, fg:
     }
     out
 }
+
+/// An artist line where each name is a link ("Kanye West, JAY-Z": two):
+/// pointing at one fades its colour up and an underline in; a click gives
+/// that name. `suffix` (" · YouTube", " · Album") is plain text after it.
+/// Returns (the name clicked, the names' rects).
+#[allow(clippy::too_many_arguments)]
+pub fn artist_links(ui: &Ui, id: Id, left_center: Pos2, artist: &str, suffix: &str, font: FontId, dim: Color32, hover: Color32, max_w: f32) -> (Option<String>, Vec<Rect>) {
+    let p = ui.painter();
+    let right = left_center.x + max_w;
+    let mut x = left_center.x;
+    let mut clicked = None;
+    let mut rects = Vec::new();
+    let mut pieces = crate::artists::spans(artist);
+    if !suffix.is_empty() {
+        pieces.push((suffix.to_string(), false));
+    }
+    for (k, (text, is_name)) in pieces.iter().enumerate() {
+        let g = p.layout_no_wrap(text.clone(), font.clone(), dim);
+        let size = g.size();
+        if x + size.x > right {
+            // What doesn't fit ends in "…".
+            text_trunc(p, pos2(x, left_center.y), Align2::LEFT_CENTER, text, font.clone(), dim, (right - x).max(8.0));
+            break;
+        }
+        let r = Rect::from_min_size(pos2(x, left_center.y - size.y * 0.5), size);
+        if *is_name && !text.trim().is_empty() {
+            let iid = id.with(k);
+            let resp = ui.interact(r.expand2(vec2(1.0, 2.0)), iid, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let h = ui.ctx().animate_bool_with_time(iid, resp.hovered(), 0.16);
+            let c = dim.lerp_to_gamma(hover, h);
+            p.text(r.left_center(), Align2::LEFT_CENTER, text, font.clone(), c);
+            if h > 0.01 {
+                let y = r.bottom() - 1.0;
+                p.line_segment([pos2(r.left(), y), pos2(r.left() + r.width() * (0.4 + 0.6 * h), y)], Stroke::new(1.0_f32, c.gamma_multiply(h)));
+            }
+            rects.push(r);
+            if resp.clicked() {
+                clicked = Some(text.trim().to_string());
+            }
+        } else {
+            p.galley(r.min, g, dim);
+        }
+        x += size.x;
+    }
+    (clicked, rects)
+}

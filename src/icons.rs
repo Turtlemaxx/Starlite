@@ -24,7 +24,7 @@ icon_table!(
     "volume-2", "volume-x", "x", "zap", "minus", "square", "copy", "maximize-2", "minimize-2",
     "cloudy", "shuffle", "search", "sliders-horizontal", "bubbles", "palette", "file-music",
     "list-x", "server", "rotate-ccw", "pencil", "grip-vertical", "chevron-down", "navidrome", "jellyfin", "youtube", "discord", "lastfm",
-    "layout-panel-left", "picture-in-picture-2", "sliders-vertical", "audio-lines", "speaker",
+    "layout-panel-left", "picture-in-picture-2", "sliders-vertical", "audio-lines", "speaker", "house",
 );
 
 /// The static name of any bundled icon (covers can use any of them).

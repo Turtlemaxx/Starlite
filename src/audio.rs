@@ -173,7 +173,10 @@ impl Audio {
                 // The song lined up in the mixer: (id, song).
                 let mut queued: Option<(u64, Track)> = None;
                 let (mut seen_ended, mut seen_advanced) = (0u64, 0u64);
-                let mut volume = 0.7f32;
+                // Debug: STARLITE_SILENT=1 plays at volume 0 (pictures, tests)
+                // while the player bar shows its normal volume.
+                let silent = std::env::var("STARLITE_SILENT").is_ok();
+                let mut volume = if silent { 0.0 } else { 0.7f32 };
                 let mut speed = 1.0f32;
                 // After a seek the mixer reports the old position for a moment;
                 // ignore readings far from the target for a short while.
@@ -336,7 +339,7 @@ impl Audio {
                             set(&|st| st.speed = v);
                         }
                         Ok(Cmd::Volume(v)) => {
-                            volume = v;
+                            volume = if silent { 0.0 } else { v };
                             if let Some((_, sink)) = &out {
                                 sink.set_volume(v);
                             }

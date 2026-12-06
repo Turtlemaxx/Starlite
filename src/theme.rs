@@ -46,9 +46,10 @@ static FLAT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug, Default)]
 pub enum Style {
     /// Flat, solid panels.
-    #[default]
     Simple,
-    /// Like Simple, but see-through: what's behind is blurred.
+    /// Like Simple, but see-through: what's behind is blurred. New
+    /// installs start with it.
+    #[default]
     Glass,
     /// Glass that bends and reflects what's behind it.
     Liquid,
@@ -165,7 +166,7 @@ pub struct LookPrefs {
 impl Default for LookPrefs {
     fn default() -> Self {
         Self {
-            style: Style::Simple,
+            style: Style::Glass,
             liquid_glass: None,
             advanced: false,
             accent_from: AccentFrom::Theme,

@@ -15,11 +15,12 @@ use crate::widgets::{font, line_slider, text_trunc, Slide};
 pub const APPEARANCE: usize = 0;
 pub const LAYOUT: usize = 1;
 pub const MINI: usize = 2;
-pub const PLAYBACK: usize = 3;
-pub const EQUALIZER: usize = 4;
-pub const EFFECTS: usize = 5;
+pub const HUB: usize = 3;
+pub const PLAYBACK: usize = 4;
+pub const EQUALIZER: usize = 5;
+pub const EFFECTS: usize = 6;
 /// Navidrome, Jellyfin, YouTube, Discord and Last.fm follow, in `SERVICES` order.
-pub const SERVICE0: usize = 6;
+pub const SERVICE0: usize = 7;
 pub const GENERAL: usize = SERVICE0 + SERVICES.len();
 pub const COUNT: usize = GENERAL + 1;
 
@@ -29,6 +30,7 @@ fn entry(i: usize) -> (&'static str, &'static str) {
         APPEARANCE => ("Appearance", "palette"),
         LAYOUT => ("Layout", "layout-panel-left"),
         MINI => ("Mini player", "picture-in-picture-2"),
+        HUB => ("Hub", "house"),
         PLAYBACK => ("Playback", "headphones"),
         EQUALIZER => ("Equalizer", "sliders-vertical"),
         EFFECTS => ("Effects", "audio-lines"),
@@ -380,6 +382,7 @@ impl Starlite {
                 APPEARANCE => self.appearance_page(ui, icons, els, ppp, x, y, w),
                 LAYOUT => self.layout_page(ui, els, ppp, x, y, w),
                 MINI => self.mini_page(ui, icons, els, ppp, x, y, w),
+                HUB => self.hub_settings_page(ui, icons, els, ppp, x, y, w),
                 PLAYBACK => self.playback_page(ui, icons, els, ppp, x, y, w),
                 EFFECTS => self.effects_page(ui, els, ppp, x, y, w),
                 _ => self.general_page(ui, icons, els, ppp, x, y, w),

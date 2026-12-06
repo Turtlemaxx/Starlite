@@ -186,6 +186,15 @@ impl Jellyfin {
         Ok(v["Items"].as_array().unwrap_or(&empty).iter().filter(|e| e["Type"].as_str().is_none_or(|t| t == "Audio")).filter_map(track).collect())
     }
 
+    /// Songs whose artist, title or album has this name in it (the
+    /// caller keeps the ones by or with the artist).
+    pub fn search_songs(&self, name: &str) -> Result<Vec<Track>, String> {
+        let c = self.current()?;
+        let v = self.get(&c, &format!("/Items?userId={}&recursive=true&includeItemTypes=Audio&searchTerm={}&limit=500&fields=Path", enc(&c.user_id), enc(name)))?;
+        let empty = Vec::new();
+        Ok(v["Items"].as_array().unwrap_or(&empty).iter().filter_map(track).collect())
+    }
+
     /// Where to stream a song from (None when not connected).
     pub fn stream_url(&self, item_id: &str, prefs: &StreamPrefs) -> Option<String> {
         let c = self.conn.lock().unwrap().clone()?;

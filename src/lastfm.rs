@@ -81,6 +81,18 @@ impl Play {
     fn label(&self) -> String {
         format!("{} by {}", self.title, self.artist)
     }
+
+    /// Why Last.fm can't take it (it needs an artist and a song name; sent
+    /// empty, it answers "missing a required parameter").
+    fn unsendable(&self) -> Option<&'static str> {
+        if self.artist.trim().is_empty() {
+            Some("it has no artist name")
+        } else if self.title.trim().is_empty() {
+            Some("it has no song name")
+        } else {
+            None
+        }
+    }
 }
 
 enum Msg {
@@ -277,6 +289,8 @@ fn worker(rx: Receiver<Msg>, report: Arc<Mutex<Report>>) {
                 }
             }
             Msg::NowPlaying(prefs, play) => match call("track.updateNowPlaying", play_params(&play, &prefs), &prefs.secret) {
+                // 6: something it needs is missing (checked before sending, so it's this song).
+                Err((6, m)) => say(false, format!("Last.fm didn't take \u{201c}{}\u{201d}: {m}", play.title)),
                 Ok(v) => match ignored(&v["nowplaying"]["ignoredMessage"]) {
                     Some(why) => say(false, format!("Last.fm won't show \u{201c}{}\u{201d}: {why}", play.title)),
                     None => say(true, format!("Now playing sent: {}", play.label())),
@@ -287,6 +301,8 @@ fn worker(rx: Receiver<Msg>, report: Arc<Mutex<Report>>) {
                 Err((_, m)) => say(false, format!("Last.fm: {m}")),
             },
             Msg::Scrobble(prefs, play) => {
+                // Older versions could queue songs without an artist: those never go out.
+                queue.retain(|q| q.unsendable().is_none());
                 queue.push(play);
                 // Oldest first; stop at the first one that can't go out now.
                 while let Some(p) = queue.first().cloned() {
@@ -313,7 +329,7 @@ fn worker(rx: Receiver<Msg>, report: Arc<Mutex<Report>>) {
                         }
                         // Anything else is about this one scrobble: drop it.
                         Err((_, m)) => {
-                            say(false, format!("Last.fm: {m}"));
+                            say(false, format!("Last.fm didn't take \u{201c}{}\u{201d}: {m}", p.title));
                             queue.remove(0);
                         }
                     }
@@ -391,6 +407,16 @@ impl LastFm {
         if !active {
             // Switched on (or connected) mid-song: it's announced then.
             c.announced = false;
+            return;
+        }
+        // A song Last.fm can't take isn't sent (and says so once).
+        if let Some(why) = c.play.unsendable() {
+            if !c.scrobbled {
+                c.scrobbled = true;
+                c.announced = true;
+                let name = if c.play.title.trim().is_empty() { "this song".to_string() } else { format!("\u{201c}{}\u{201d}", c.play.title) };
+                self.report.lock().unwrap().status = Some((true, format!("Not sent: {name}, because {why}")));
+            }
             return;
         }
         // "Now playing": when a song starts, when Last.fm gets connected or
@@ -598,6 +624,15 @@ mod tests {
         assert_eq!(ignored(&v["artist"]), Some("it doesn't accept that artist name"));
         assert_eq!(ignored(&v["num"]), Some("the time of the play is too far back"));
         assert_eq!(ignored(&v["missing"]), None);
+    }
+
+    #[test]
+    fn songs_without_an_artist_or_name_are_not_sent() {
+        let p = |artist: &str, title: &str| Play { artist: artist.into(), title: title.into(), album: None, secs: 200, at: 0 };
+        assert!(p("", "Song").unsendable().is_some());
+        assert!(p("  ", "Song").unsendable().is_some());
+        assert!(p("Artist", "").unsendable().is_some());
+        assert!(p("Artist", "Song").unsendable().is_none());
     }
 
     #[test]

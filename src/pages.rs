@@ -11,10 +11,10 @@ use crate::stream::Server;
 use crate::theme::Theme;
 use crate::widgets::{cover, field, filter_tracks, fmt_duration, font, icon_button, pill, playlist_cover, search_field, text_trunc};
 
-struct Card {
-    art: Option<String>,
-    title: String,
-    sub: String,
+pub(crate) struct Card {
+    pub art: Option<String>,
+    pub title: String,
+    pub sub: String,
 }
 
 enum Header {
@@ -31,6 +31,7 @@ enum PlKind {
 
 enum RowAct {
     Play(usize),
+    Artist(String),
     Like(Track),
     Remove(String),
 }
@@ -39,6 +40,8 @@ impl Starlite {
     #[allow(clippy::too_many_arguments)]
     pub fn draw_page(&mut self, ui: &mut Ui, icons: &mut Icons, els: &mut Vec<El>, ppp: f32, dt: f32, content: Rect, animating: &mut bool) {
         match self.view.clone() {
+            View::Hub => self.hub_page(ui, icons, els, ppp, dt, content, animating),
+            View::Artist(_) => self.artist_page(ui, icons, els, ppp, content, animating),
             View::Explore if !self.yt.enabled() => self.view = self.home_view(),
             View::Explore => self.explore_page(ui, icons, els, ppp, dt, content, animating),
             View::Settings => self.settings_page(ui, icons, els, ppp, content),
@@ -48,7 +51,7 @@ impl Starlite {
         }
     }
 
-    // â”€â”€ Music servers (Navidrome, Jellyfin) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Music servers (Navidrome, Jellyfin) ────────────────────────
 
     #[allow(clippy::too_many_arguments)]
     fn server_page(&mut self, ui: &mut Ui, icons: &mut Icons, els: &mut Vec<El>, ppp: f32, content: Rect, animating: &mut bool, s: Server) {
@@ -56,7 +59,7 @@ impl Starlite {
         let ctx = ui.ctx().clone();
         let p = ui.painter().clone();
         let Some((url, user)) = self.server_connected(s) else {
-            // Not connected (any more): its sign-in is in Settings â†’ Services.
+            // Not connected (any more): its sign-in is in Settings → Services.
             self.open_service(s as usize);
             return;
         };
@@ -77,7 +80,7 @@ impl Starlite {
             self.load_server(&ctx, s);
         }
         let host = url.split("://").nth(1).unwrap_or(&url).to_string();
-        let who = text_trunc(&p, pos2(rc.x + 34.0, rc.y), Align2::LEFT_CENTER, &format!("{user} Â· {host}"), font(13.0, "regular"), theme.text_dim(), (content.right() - rc.x - 300.0).max(60.0));
+        let who = text_trunc(&p, pos2(rc.x + 34.0, rc.y), Align2::LEFT_CENTER, &format!("{user} · {host}"), font(13.0, "regular"), theme.text_dim(), (content.right() - rc.x - 300.0).max(60.0));
         let dr = Rect::from_min_size(pos2(who.right() + 16.0, rc.y - 16.0), vec2(112.0, 32.0));
         if pill(ui, icons, els, ppp, Id::new("nd_disconnect"), dr, "Disconnect", None, false, false, theme).clicked() {
             self.sound.click();
@@ -95,7 +98,7 @@ impl Starlite {
                 if !loading {
                     self.load_server(&ctx, s);
                 }
-                "Loading playlistsâ€¦".to_string()
+                "Loading playlists…".to_string()
             } else if let Some(e) = &self.st(s).error {
                 e.clone()
             } else {
@@ -152,7 +155,7 @@ impl Starlite {
         }
     }
 
-    // â”€â”€ Explore â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Explore ────────────────────────────────────────────────────
 
     #[allow(clippy::too_many_arguments)]
     fn explore_page(&mut self, ui: &mut Ui, icons: &mut Icons, els: &mut Vec<El>, ppp: f32, dt: f32, content: Rect, animating: &mut bool) {
@@ -213,7 +216,7 @@ impl Starlite {
             .map(|t| Card { art: t.artwork.clone(), title: t.title.clone(), sub: t.artist.clone() })
             .collect();
         let (mut s, mut st) = (self.explore.chart_scroll, self.explore.chart_scroll_to);
-        let c1 = card_row(ui, icons, els, ppp, dt, b1, "Top Charts", &charts, &mut s, &mut st, loading, error.as_deref(), theme, animating, "charts", false);
+        let c1 = card_row(ui, icons, els, ppp, dt, b1, "Top Charts", "from YouTube", &charts, &mut s, &mut st, loading, error.as_deref(), theme, animating, "charts", false, true);
         self.explore.chart_scroll = s;
         self.explore.chart_scroll_to = st;
 
@@ -221,11 +224,11 @@ impl Starlite {
             .explore
             .playlists
             .iter()
-            .map(|p| Card { art: p.artwork.clone(), title: p.title.clone(), sub: if p.track_count > 0 { format!("{} Â· {} songs", p.artist, p.track_count) } else { p.artist.clone() } })
+            .map(|p| Card { art: p.artwork.clone(), title: p.title.clone(), sub: if p.track_count > 0 { format!("{} · {} songs", p.artist, p.track_count) } else { p.artist.clone() } })
             .collect();
         let (mut s, mut st) = (self.explore.pl_scroll, self.explore.pl_scroll_to);
         let c2 = if b2.bottom() <= content.bottom() + 8.0 {
-            card_row(ui, icons, els, ppp, dt, b2, "Chart Playlists", &pls, &mut s, &mut st, loading, error.as_deref(), theme, animating, "pls", true)
+            card_row(ui, icons, els, ppp, dt, b2, "Chart Playlists", "from YouTube", &pls, &mut s, &mut st, loading, error.as_deref(), theme, animating, "pls", true, true)
         } else {
             None
         };
@@ -244,7 +247,7 @@ impl Starlite {
         }
     }
 
-    // â”€â”€ Playlists â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Playlists ──────────────────────────────────────────────────
 
     fn local_playlist_page(&mut self, ui: &mut Ui, icons: &mut Icons, els: &mut Vec<El>, ppp: f32, content: Rect, id: &str) {
         let (kind, title, header, tracks) = if id == DOWNLOADED_ID {
@@ -258,6 +261,24 @@ impl Starlite {
         };
         let sub = format!("{} song{}", tracks.len(), if tracks.len() == 1 { "" } else { "s" });
         self.playlist_page(ui, icons, els, ppp, content, kind, &title, &sub, header, &tracks, false, None, None, None);
+    }
+
+    /// Every song by or with an artist, under each other.
+    fn artist_page(&mut self, ui: &mut Ui, icons: &mut Icons, els: &mut Vec<El>, ppp: f32, content: Rect, animating: &mut bool) {
+        let Some(a) = self.artist.as_ref() else {
+            self.view = self.home_view();
+            return;
+        };
+        let name = a.name.clone();
+        let (tracks, loading) = a.tracks();
+        if loading {
+            *animating = true;
+        }
+        let count = format!("{} song{}", tracks.len(), if tracks.len() == 1 { "" } else { "s" });
+        let sub = if loading { format!("Showing songs from {name} · looking on your server…") } else { format!("Showing songs from {name} · {count}") };
+        let error = if !loading && tracks.is_empty() { Some(format!("No songs from {name} in your music")) } else { None };
+        let art = tracks.iter().find_map(|t| t.artwork.clone());
+        self.playlist_page(ui, icons, els, ppp, content, PlKind::Remote, &name, &sub, Header::Url(art), &tracks, loading && tracks.is_empty(), error, None, None);
     }
 
     fn yt_playlist_page(&mut self, ui: &mut Ui, icons: &mut Icons, els: &mut Vec<El>, ppp: f32, content: Rect, animating: &mut bool) {
@@ -277,7 +298,7 @@ impl Starlite {
             *animating = true;
         }
         let src = server.map_or("YouTube", |s| s.name());
-        let sub = if pl.track_count > 0 { format!("by {} Â· {} songs Â· {src}", pl.artist, pl.track_count) } else { format!("by {} Â· {src}", pl.artist) };
+        let sub = if pl.track_count > 0 { format!("by {} · {} songs · {src}", pl.artist, pl.track_count) } else { format!("by {} · {src}", pl.artist) };
         self.playlist_page(ui, icons, els, ppp, content, PlKind::Remote, &pl.title, &sub, Header::Url(pl.artwork.clone()), &tracks, loading, error, pl.permalink.clone(), back);
     }
 
@@ -389,7 +410,7 @@ impl Starlite {
         let shown = filter_tracks(tracks, &query);
         let no_match = !tracks.is_empty() && shown.is_empty();
 
-        // CD shelf instead of the list (Settings â†’ Appearance).
+        // CD shelf instead of the list (Settings → Appearance).
         if self.shelf.prefs.enabled && !tracks.is_empty() {
             let area = Rect::from_min_max(pos2(content.left(), art.bottom() + 16.0), content.max);
             if no_match {
@@ -417,7 +438,7 @@ impl Starlite {
 
         if tracks.is_empty() {
             let (msg, sub2) = if loading {
-                ("Loadingâ€¦", "")
+                ("Loading…", "")
             } else if let Some(e) = &error {
                 (e.as_str(), "")
             } else {
@@ -500,20 +521,24 @@ impl Starlite {
                     let tw = if album_col { album_x - (tx - row.left()) - 24.0 } else { (row.right() - right_pad - tx).max(40.0) };
                     let rp = ui.painter();
                     text_trunc(rp, pos2(tx, cy - 9.0), Align2::LEFT_CENTER, &t.title, font(14.0, "regular"), if is_cur { theme.accent() } else { theme.text() }, tw);
-                    let mut artist = match t.source_name() { Some(src) => format!("{} Â· {src}", t.artist), None => t.artist.clone() };
+                    let mut suffix = t.source_name().map(|s| format!(" · {s}")).unwrap_or_default();
                     if let Some(album) = t.album.as_deref().filter(|a| album_on && !a.is_empty()) {
                         if album_col {
                             text_trunc(rp, pos2(row.left() + album_x, cy), Align2::LEFT_CENTER, album, font(13.0, "regular"), theme.text_dim(), (row.right() - right_pad - row.left() - album_x).max(40.0));
                         } else {
-                            artist = format!("{artist} Â· {album}");
+                            suffix = format!("{suffix} · {album}");
                         }
                     }
-                    text_trunc(rp, pos2(tx, cy + 10.0), Align2::LEFT_CENTER, &artist, font(12.5, "regular"), theme.text_dim(), tw);
+                    // Each artist's name opens their songs.
+                    let (who, name_rects) = crate::widgets::artist_links(ui, Id::new(("row_artist", title, i)), pos2(tx, cy + 10.0), &t.artist, &suffix, font(12.5, "regular"), theme.text_dim(), theme.text(), tw);
+                    if let Some(name) = who.filter(|_| !blocked) {
+                        acts.push(RowAct::Artist(name));
+                    }
                     rp.text(pos2(row.right() - 16.0, cy), Align2::RIGHT_CENTER, fmt_duration(t.duration_ms), font(12.5, "regular"), theme.text_dim());
 
                     // Hover actions: like, remove.
                     let liked = liked_ids.contains(&t.id);
-                    let mut over_action = false;
+                    let mut over_action = name_rects.iter().any(|r| ui.rect_contains_pointer(r.expand2(vec2(1.0, 2.0))));
                     if hovered || liked {
                         let hc = pos2(row.right() - 74.0, cy);
                         let hr = ui.interact(Rect::from_center_size(hc, Vec2::splat(30.0)), Id::new(("row_like", i, &t.id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -548,6 +573,10 @@ impl Starlite {
             self.sound.click();
             match a {
                 RowAct::Play(i) => self.play_list(tracks.to_vec(), i),
+                RowAct::Artist(name) => {
+                    self.open_artist(&ctx, &name);
+                    return;
+                }
                 RowAct::Like(t) => {
                     let was = self.lib.is_liked(&t);
                     self.lib.toggle_like(&t);
@@ -596,7 +625,7 @@ impl Starlite {
             ctx.open_url(egui::OpenUrl::new_tab("https://discord.com/developers/applications"));
         }
         let r2 = Rect::from_min_size(pos2(r1.right() + 10.0, fr.top()), vec2(150.0, 38.0));
-        if r2.right() <= content.right() && pill(ui, icons, els, ppp, Id::new("dc_icon"), r2, "Save iconâ€¦", Some("download"), false, false, theme).on_hover_text("The white Starlite icon to upload as the art asset").clicked() {
+        if r2.right() <= content.right() && pill(ui, icons, els, ppp, Id::new("dc_icon"), r2, "Save icon…", Some("download"), false, false, theme).on_hover_text("The white Starlite icon to upload as the art asset").clicked() {
             self.sound.click();
             if let Some(path) = rfd::FileDialog::new().set_file_name("starlite.png").add_filter("PNG", &["png"]).save_file() {
                 match std::fs::write(&path, crate::logo::WHITE_PNG) {
@@ -606,7 +635,7 @@ impl Starlite {
             }
         }
         let help = format!(
-            "Create an application named \"Starlite\" in the Developer Portal and paste its Application ID here. Under Rich Presence â†’ Art Assets, upload the Starlite icon with the name \"{}\".",
+            "Create an application named \"Starlite\" in the Developer Portal and paste its Application ID here. Under Rich Presence → Art Assets, upload the Starlite icon with the name \"{}\".",
             crate::discord::ICON_ASSET
         );
         let g = p.layout(help, font(12.5, "regular"), theme.text_dim(), w);
@@ -673,7 +702,7 @@ impl Starlite {
             }
         } else {
             let r = Rect::from_min_size(pos2(x0, yy), vec2(200.0, 38.0));
-            let label = if self.yt_busy { "Waiting for browserâ€¦" } else { "Sign in with Google" };
+            let label = if self.yt_busy { "Waiting for browser…" } else { "Sign in with Google" };
             let resp = pill(ui, icons, els, ppp, Id::new("yt_signin"), r, label, Some("youtube"), true, false, theme);
             if resp.clicked() {
                 self.sound.click();
@@ -710,7 +739,7 @@ impl Starlite {
             text_trunc(&p, pos2(x0, yy + 6.0), Align2::LEFT_CENTER, msg, font(12.5, "semibold"), c, w);
             yy += 24.0;
         }
-        text_trunc(&p, pos2(x0, yy + 6.0), Align2::LEFT_CENTER, "Free key: Google Cloud â†’ enable YouTube Data API v3 â†’ Credentials.", font(12.0, "regular"), theme.text_dim(), w);
+        text_trunc(&p, pos2(x0, yy + 6.0), Align2::LEFT_CENTER, "Free key: Google Cloud → enable YouTube Data API v3 → Credentials.", font(12.0, "regular"), theme.text_dim(), w);
         let link = text_trunc(&p, pos2(x0, yy + 28.0), Align2::LEFT_CENTER, "Open Google Cloud console", font(12.0, "semibold"), theme.accent(), w);
         if ui.interact(link, Id::new("yt_console"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked() {
             ctx.open_url(egui::OpenUrl::new_tab("https://console.cloud.google.com/apis/library/youtube.googleapis.com"));
@@ -725,7 +754,7 @@ fn theme_bg(theme: Theme) -> Color32 {
 
 /// A glass bubble holding a horizontally scrolling row of cards.
 #[allow(clippy::too_many_arguments)]
-fn card_row(
+pub(crate) fn card_row(
     ui: &mut Ui,
     icons: &mut Icons,
     els: &mut Vec<El>,
@@ -733,6 +762,7 @@ fn card_row(
     dt: f32,
     bubble: Rect,
     title: &str,
+    note: &str,
     items: &[Card],
     scroll: &mut f32,
     scroll_to: &mut f32,
@@ -742,12 +772,17 @@ fn card_row(
     animating: &mut bool,
     key: &str,
     square_titles: bool,
+    // The mouse wheel scrolls the row (off inside a page that scrolls itself:
+    // then only sideways scrolling moves the row).
+    wheel_y: bool,
 ) -> Option<usize> {
     let ctx = ui.ctx().clone();
     els.push(El::rect(bubble, ppp, 26.0, 1.0, 10.0, Kind::Glass, 0.0, 0.0));
     let p = ui.painter().clone();
     let tr = text_trunc(&p, pos2(bubble.left() + 22.0, bubble.top() + 28.0), Align2::LEFT_CENTER, title, font(18.0, "bold"), theme.text(), 300.0);
-    p.text(pos2(tr.right() + 10.0, bubble.top() + 29.0), Align2::LEFT_CENTER, "from YouTube", font(12.0, "regular"), theme.text_dim());
+    if !note.is_empty() {
+        p.text(pos2(tr.right() + 10.0, bubble.top() + 29.0), Align2::LEFT_CENTER, note, font(12.0, "regular"), theme.text_dim());
+    }
 
     let inner = Rect::from_min_max(pos2(bubble.left() + 18.0, bubble.top() + 52.0), pos2(bubble.right() - 18.0, bubble.bottom() - 12.0));
     let cw = (inner.height() - 44.0).max(60.0);
@@ -758,9 +793,29 @@ fn card_row(
 
     if ui.rect_contains_pointer(bubble) {
         let d = ctx.input(|i| i.smooth_scroll_delta);
-        let delta = if d.x.abs() > d.y.abs() { d.x } else { d.y };
+        let delta = if d.x.abs() > d.y.abs() { d.x } else if wheel_y { d.y } else { 0.0 };
         if delta != 0.0 {
             *scroll_to = (*scroll_to - delta).clamp(0.0, max);
+        }
+    }
+    // Arrows (top right) page through a row that doesn't fit.
+    if max > 0.5 {
+        let step = (inner.width() - cw).max(cw + gap);
+        for (k, (dir, angle)) in [(-1.0_f32, 0.0_f32), (1.0, std::f32::consts::PI)].into_iter().enumerate() {
+            let c = pos2(bubble.right() - 62.0 + k as f32 * 40.0, bubble.top() + 28.0);
+            let can = if dir < 0.0 { *scroll_to > 0.5 } else { *scroll_to < max - 0.5 };
+            let id = Id::new((key, "arrow", k));
+            let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(32.0)), id, if can { Sense::click() } else { Sense::hover() });
+            let resp = if can { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
+            let h = ctx.animate_bool_with_time(id.with("h"), resp.hovered() && can, 0.16);
+            let pr = ctx.animate_bool_with_time(id.with("p"), resp.is_pointer_button_down_on() && can, 0.09);
+            let size = 32.0 * (0.84 + 0.16 * h) + 4.0 * pr;
+            els.push(El::rect(Rect::from_center_size(c, Vec2::splat(size)), ppp, size * 0.5, 0.6 + 0.4 * h, 3.0, Kind::Layered, 0.45 * h, pr));
+            let tint = if can { theme.text() } else { theme.text_dim().gamma_multiply(0.45) };
+            icons.paint_rotated(ui, "chevron-left", c, 16.0, tint, angle);
+            if resp.clicked() && can {
+                *scroll_to = (*scroll_to + dir * step).clamp(0.0, max);
+            }
         }
     }
     *scroll_to = scroll_to.clamp(0.0, max);
@@ -772,7 +827,7 @@ fn card_row(
     }
 
     let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-    cu.set_clip_rect(inner);
+    cu.set_clip_rect(inner.intersect(ui.clip_rect()));
 
     if n == 0 {
         if loading {

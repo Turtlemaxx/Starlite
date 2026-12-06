@@ -200,24 +200,16 @@ impl Navidrome {
         let c = self.current()?;
         let r = self.call(&c, "getPlaylist", &format!("&id={}", enc(id)))?;
         let empty = Vec::new();
-        Ok(r["playlist"]["entry"]
-            .as_array()
-            .unwrap_or(&empty)
-            .iter()
-            .filter_map(|e| {
-                let sid = e["id"].as_str()?.to_string();
-                Some(Track {
-                    id: format!("navidrome:{sid}"),
-                    title: e["title"].as_str().unwrap_or("Unknown").to_string(),
-                    artist: e["artist"].as_str().unwrap_or("Unknown artist").to_string(),
-                    album: e["album"].as_str().map(String::from),
-                    artwork: e["coverArt"].as_str().map(|a| format!("{COVER_SCHEME}{a}")),
-                    permalink: None,
-                    duration_ms: e["duration"].as_u64().unwrap_or(0) * 1000,
-                    source: Source::Navidrome { song_id: sid, suffix: e["suffix"].as_str().unwrap_or("").to_lowercase() },
-                })
-            })
-            .collect())
+        Ok(r["playlist"]["entry"].as_array().unwrap_or(&empty).iter().filter_map(song).collect())
+    }
+
+    /// Songs whose artist, title or album has this name in it (the
+    /// server's search; the caller keeps the ones by or with the artist).
+    pub fn search_songs(&self, name: &str) -> Result<Vec<Track>, String> {
+        let c = self.current()?;
+        let r = self.call(&c, "search3", &format!("&query={}&songCount=500&artistCount=0&albumCount=0", enc(name)))?;
+        let empty = Vec::new();
+        Ok(r["searchResult3"]["song"].as_array().unwrap_or(&empty).iter().filter_map(song).collect())
     }
 
     /// Where to stream a song from (None when not connected).
@@ -241,6 +233,21 @@ impl Navidrome {
         };
         Some(format!("{}/rest/stream.view?id={}&{}{transcode}", c.url, enc(song_id), Self::auth(&c)))
     }
+}
+
+/// A song as the server describes it.
+fn song(e: &Value) -> Option<Track> {
+    let sid = e["id"].as_str()?.to_string();
+    Some(Track {
+        id: format!("navidrome:{sid}"),
+        title: e["title"].as_str().unwrap_or("Unknown").to_string(),
+        artist: e["artist"].as_str().unwrap_or("Unknown artist").to_string(),
+        album: e["album"].as_str().map(String::from),
+        artwork: e["coverArt"].as_str().map(|a| format!("{COVER_SCHEME}{a}")),
+        permalink: None,
+        duration_ms: e["duration"].as_u64().unwrap_or(0) * 1000,
+        source: Source::Navidrome { song_id: sid, suffix: e["suffix"].as_str().unwrap_or("").to_lowercase() },
+    })
 }
 
 #[cfg(test)]
