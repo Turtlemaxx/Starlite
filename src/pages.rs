@@ -1697,6 +1697,89 @@ impl Starlite {
             "No API key or setup needed. Search, trending charts, radio and direct playback work automatically without signing in.",
         );
 
+        // Downloads group: optional auto-conversion to MP3, FLAC, WAV, or any custom format.
+        let mut dl = self.yt.download_prefs();
+        let mut dl_changed = false;
+        let mut g = crate::settings::Group::new(ui, els, theme, x0, y, w, Some("Downloads"));
+        let conv_sub = if dl.auto_convert {
+            format!("Downloaded songs are automatically saved as .{}", dl.target_ext())
+        } else {
+            "Off — saves original .m4a audio with full metadata & cover art".to_string()
+        };
+        if crate::settings::switch_row(
+            ui,
+            theme,
+            &mut g,
+            Id::new("yt_dl_convert"),
+            "Auto-convert downloads",
+            Some(&conv_sub),
+            &mut dl.auto_convert,
+        ) {
+            self.sound.click();
+            dl_changed = true;
+        }
+        if dl.auto_convert {
+            use crate::convert::{DownloadFormat, DownloadPrefs, MP3_BITRATES};
+            let picked = DownloadFormat::ALL.iter().position(|f| *f == dl.format).unwrap_or(0);
+            let fmt_sub = match dl.format {
+                DownloadFormat::Mp3 => "Built-in LAME MP3 encoder with full ID3 tags & cover art",
+                DownloadFormat::Flac => "Built-in lossless FLAC encoder with tags & cover art",
+                DownloadFormat::Wav => "Built-in uncompressed 16-bit PCM WAV with metadata",
+                DownloadFormat::Custom => "Any extension — MP3/FLAC/WAV/M4A built-in, others use ffmpeg",
+            };
+            let labels = ["MP3", "FLAC", "WAV", "Custom"];
+            if let Some(i) = self.choice_row(ui, els, ppp, &mut g, "yt_dl_fmt", "Format", Some(fmt_sub), &labels, picked, 66.0) {
+                dl.format = DownloadFormat::ALL[i];
+                dl_changed = true;
+            }
+            let target_ext = dl.target_ext();
+            if target_ext == "mp3" {
+                let bp = MP3_BITRATES.iter().position(|&b| b == dl.mp3_bitrate).unwrap_or(3);
+                let blabels = ["128", "192", "256", "320"];
+                if let Some(i) = self.choice_row(
+                    ui,
+                    els,
+                    ppp,
+                    &mut g,
+                    "yt_dl_brate",
+                    "MP3 bitrate",
+                    Some("Higher bitrate keeps more audio detail (kbit/s)"),
+                    &blabels,
+                    bp,
+                    58.0,
+                ) {
+                    dl.mp3_bitrate = MP3_BITRATES[i];
+                    dl_changed = true;
+                }
+            }
+            if dl.format == DownloadFormat::Custom {
+                static HAS_FFMPEG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                let r = g.row(ui, theme, crate::settings::row_h(true).max(56.0));
+                let fw = 148.0;
+                let cleaned = DownloadPrefs::clean_ext(&dl.custom_ext);
+                let ext_sub = if cleaned.is_empty() {
+                    "Type an extension like ogg, opus, aiff, aac…".to_string()
+                } else if DownloadPrefs::is_builtin_ext(&cleaned) {
+                    format!(".{cleaned} — handled built-in (no ffmpeg needed)")
+                } else if *HAS_FFMPEG.get_or_init(crate::convert::ffmpeg_available) {
+                    format!(".{cleaned} — will convert using ffmpeg on PATH")
+                } else {
+                    format!(".{cleaned} — install ffmpeg on PATH to convert to this format")
+                };
+                crate::settings::row_label(ui, theme, r, "File extension", Some(&ext_sub), r.width() - fw - 16.0);
+                let fr = Rect::from_min_size(pos2(r.right() - fw, r.center().y - 17.0), vec2(fw, 34.0));
+                let before = dl.custom_ext.clone();
+                crate::widgets::field(ui, els, ppp, fr, &mut dl.custom_ext, "ogg, opus, aiff…", false, true, theme);
+                if dl.custom_ext != before {
+                    dl_changed = true;
+                }
+            }
+        }
+        if dl_changed {
+            self.yt.set_download_prefs(dl);
+        }
+        y = g.end(els, ppp);
+
         // Audio cache group.
         let (count, bytes) = self.yt.cache_stats();
         let mb = bytes as f64 / (1024.0 * 1024.0);
@@ -1831,7 +1914,12 @@ fn paint_video_preview(
             format!("https://i.ytimg.com/vi/{vid}/hq3.jpg"),
         ];
         if hovered {
-            *animating = true;
+            let perf = crate::theme::perf_mode();
+            if perf {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            } else {
+                *animating = true;
+            }
             // Warm all 4 storyboard frames so transitions are instant and flicker-free.
             let loaded: [Option<(egui::TextureId, Rect)>; 4] = [
                 crate::widgets::cover_texture(&ctx, Some(&frames[0]), rect.size()),
@@ -1843,7 +1931,7 @@ fn paint_video_preview(
             let phase = t / 1.15;
             let idx = (phase.floor() as usize) % 4;
             let next = (idx + 1) % 4;
-            let blend = ((phase.fract() - 0.72) / 0.28).clamp(0.0, 1.0);
+            let blend = if perf { 0.0 } else { ((phase.fract() - 0.72) / 0.28).clamp(0.0, 1.0) };
 
             let primary = loaded[idx].or(loaded[0]);
             if let Some((tid, uv)) = primary {

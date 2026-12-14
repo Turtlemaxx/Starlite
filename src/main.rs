@@ -5,6 +5,7 @@ mod appearance;
 mod artists;
 mod audio;
 mod blur;
+mod convert;
 mod css;
 mod customize;
 mod discord;

@@ -65,6 +65,7 @@ uniform vec4  u_edge;           // flat: hairline round panels (a < 0: the look'
 uniform float u_round;          // largest corner radius of panels, px (pills and circles stay round)
 uniform float u_frost;          // how far panels blur what's behind them, px
 uniform int   u_desktop;        // 1: the window is see-through; Windows blurs the desktop behind it
+uniform int   u_perf;           // 1: performance mode (faster SDF/blur/particles, same visual look)
 
 // See-through window: how opaque this pixel is (the colour is kept unpremultiplied until the end).
 float g_a = 1.0;
@@ -86,8 +87,9 @@ vec3 bg_color() {
 // Sakura petals drifting down from the canopy, fluttering as they fall.
 vec4 petals(vec2 p, float blur) {
     vec4 acc = vec4(0.0);
+    float lim = 30.0 * u_amount * (u_perf == 1 ? 0.55 : 1.0);
     for (int i = 0; i < 60; i++) {
-        if (float(i) >= 30.0 * u_amount) break;
+        if (float(i) >= lim) break;
         float f = float(i);
         float h1 = hash1(f + 0.13), h2 = hash1(f * 1.91 + 3.7), h3 = hash1(f * 2.73 + 9.1);
         float dur = 10.0 + 8.0 * h2;
@@ -125,6 +127,7 @@ vec4 petals(vec2 p, float blur) {
 vec3 stars(vec2 p, float blur) {
     vec3 acc = vec3(0.0);
     for (int layer = 0; layer < 2; layer++) {
+        if (u_perf == 1 && blur > 0.5 && layer == 0) continue;
         float big = float(layer);
         float cell = mix(30.0, 84.0, big) * u_ppp;
         vec2 id = floor(p / cell);
@@ -177,8 +180,9 @@ vec3 bubbles_bg(vec2 p) {
 // that spreads and a few droplets that fly off.
 vec3 bubbles(vec2 p, float blur) {
     vec3 c = bubbles_bg(p);
+    float lim = 20.0 * u_amount * (u_perf == 1 ? 0.55 : 1.0);
     for (int i = 0; i < 40; i++) {
-        if (float(i) >= 20.0 * u_amount) break;
+        if (float(i) >= lim) break;
         float f = float(i);
         float dur = 11.0 + 8.0 * hash1(f * 1.37 + 0.21);
         float cyc = u_time / dur + hash1(f * 2.91 + 0.7);
@@ -248,10 +252,15 @@ vec3 custom_bg(vec2 p, float blur) {
     vec3 im;
     if (blur > 0.5) {
         float lod = log2(max(blur / sc, 1.0)) + 1.0;
-        vec2 o = vec2(blur / sc * 0.6) / u_img_size;
-        im = (textureLod(u_img, uv, lod).rgb * 2.0
-            + textureLod(u_img, uv + o, lod).rgb + textureLod(u_img, uv - o, lod).rgb
-            + textureLod(u_img, uv + vec2(o.x, -o.y), lod).rgb + textureLod(u_img, uv + vec2(-o.x, o.y), lod).rgb) / 6.0;
+        if (u_perf == 1) {
+            // Single hardware trilinear mipmap tap: ~5x fewer texture fetches, virtually identical blur.
+            im = textureLod(u_img, uv, lod + 0.35).rgb;
+        } else {
+            vec2 o = vec2(blur / sc * 0.6) / u_img_size;
+            im = (textureLod(u_img, uv, lod).rgb * 2.0
+                + textureLod(u_img, uv + o, lod).rgb + textureLod(u_img, uv - o, lod).rgb
+                + textureLod(u_img, uv + vec2(o.x, -o.y), lod).rgb + textureLod(u_img, uv + vec2(-o.x, o.y), lod).rgb) / 6.0;
+        }
     } else {
         im = texture(u_img, uv).rgb;
     }
@@ -317,10 +326,12 @@ vec3 backdrop(vec2 p, float blur) {
 float sdf(vec2 p, vec4 r, float rad) {
     vec2 q = abs(p - r.xy) - r.zw + rad;
     vec2 m = max(q, 0.0);
-    // Fully rounded elements (buttons, pills) are true circles / capsules;
-    // panels get continuous-curvature (superellipse) corners.
-    float n = rad >= min(r.z, r.w) - 0.5 ? 2.0 : 4.0;
-    return min(max(q.x, q.y), 0.0) + pow(pow(m.x, n) + pow(m.y, n), 1.0 / n) - rad;
+    // In performance mode, Euclidean rounded-rect corners avoid 3x pow() per evaluation.
+    if (u_perf == 1 || rad >= min(r.z, r.w) - 0.5) {
+        return min(max(q.x, q.y), 0.0) + length(m) - rad;
+    }
+    // Panels get continuous-curvature (superellipse) corners.
+    return min(max(q.x, q.y), 0.0) + pow(pow(m.x, 4.0) + pow(m.y, 4.0), 0.25) - rad;
 }
 
 // Volume track (kind 2): a capsule with the filled part up to `value`.
@@ -375,6 +386,7 @@ vec3 acrylic(vec3 b, vec2 p, bool light, float keep, float tint_a, vec3 tint) {
     vec3 c = mix(vec3(nl), sat * (nl / max(l, 1e-3)), smoothstep(0.02, 0.12, l));
     c = clamp(c, 0.0, 1.0);
     c = mix(c, tint, clamp(tint_a, 0.0, 1.0));
+    if (u_perf == 1) return c;
     return c + (hash2(floor(p)) - 0.5) * (light ? 0.010 : 0.014);
 }
 
@@ -512,7 +524,7 @@ vec3 layer(vec3 col, vec2 p, int i, int kind, int cls, vec3 pre_track, int tr) {
     vec2 disp = -n * bevel * 0.9 * slope * bend;
     if (kind == 0) {
         float blur = u_frost;
-        if (u_theme == 2 && bend > 0.5) {
+        if (u_theme == 2 && bend > 0.5 && u_perf == 0) {
             float k = 0.05 * slope;
             under = vec3(backdrop(p + disp * (1.0 + k), blur).r,
                          backdrop(p + disp, blur).g,
@@ -738,6 +750,8 @@ pub struct Frame {
     pub bg_album: bool,
     /// The window is see-through: Windows blurs the desktop behind it.
     pub desktop: bool,
+    /// Performance mode: lighter shader paths with the same visual style.
+    pub perf: bool,
 }
 
 pub struct GlassRenderer {
@@ -884,6 +898,7 @@ impl GlassRenderer {
             gl.uniform_1_i32(loc("u_accent_on").as_ref(), f.accent_on as i32);
             gl.uniform_1_i32(loc("u_bg_album").as_ref(), f.bg_album as i32);
             gl.uniform_1_i32(loc("u_desktop").as_ref(), (f.desktop && !f.overlay) as i32);
+            gl.uniform_1_i32(loc("u_perf").as_ref(), f.perf as i32);
             let fills: Vec<f32> = f.fills.iter().flatten().copied().collect();
             gl.uniform_4_f32_slice(loc("u_cls[0]").as_ref(), &fills);
             gl.uniform_4_f32(loc("u_edge").as_ref(), f.edge[0], f.edge[1], f.edge[2], f.edge[3]);

@@ -281,6 +281,8 @@ struct Saved {
     tv_client_id: Option<String>,
     tv_client_secret: Option<String>,
     account: Option<String>,
+    #[serde(default)]
+    download: crate::convert::DownloadPrefs,
 }
 
 #[derive(Clone)]
@@ -462,6 +464,15 @@ impl YouTube {
 
     pub fn set_enabled(&self, on: bool) {
         self.saved.lock().unwrap().off = !on;
+        self.save();
+    }
+
+    pub fn download_prefs(&self) -> crate::convert::DownloadPrefs {
+        self.saved.lock().unwrap().download.clone()
+    }
+
+    pub fn set_download_prefs(&self, prefs: crate::convert::DownloadPrefs) {
+        self.saved.lock().unwrap().download = prefs;
         self.save();
     }
 
@@ -817,8 +828,9 @@ impl YouTube {
         Ok(bytes)
     }
 
-    /// Enriches missing metadata (e.g. album name from `next`) and downloads
-    /// a YouTube track with full embedded MP4/iTunes metadata + cover art into `dst`.
+    /// Enriches missing metadata (e.g. album name from `next`), converts into
+    /// the destination format (M4A, MP3, FLAC, WAV, or custom via ffmpeg), and
+    /// writes full embedded metadata + cover art into `dst`.
     pub fn download_to_path(&self, track: &Track, dst: &std::path::Path) -> Result<(Track, PathBuf), String> {
         let Some(vid) = track.youtube_id() else {
             return Err("Not a YouTube song".into());
@@ -842,36 +854,44 @@ impl YouTube {
             .artwork
             .as_deref()
             .and_then(crate::nowplaying::cover_bytes);
-        if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("Couldn't create destination folder: {e}"))?;
-        }
-        std::fs::write(dst, &bytes).map_err(|e| format!("Couldn't save file: {e}"))?;
-        // Write full metadata tags + embedded cover art into the .m4a file.
-        let _ = crate::meta::write_tags(
+        let prefs = self.download_prefs();
+        let ext = dst
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(crate::convert::DownloadPrefs::clean_ext)
+            .filter(|e| !e.is_empty())
+            .unwrap_or_else(|| prefs.target_ext());
+        crate::convert::save_converted(
+            &bytes,
             dst,
+            &ext,
+            prefs.mp3_bitrate,
             &meta_track.title,
             &meta_track.artist,
             meta_track.album.as_deref(),
             meta_track.permalink.as_deref(),
             cover.as_deref(),
-        );
+        )?;
         Ok((crate::library::file_track(dst), dst.to_path_buf()))
     }
 
-    /// Saves a YouTube track as a fully tagged `.m4a` inside `Downloaded songs`.
+    /// Saves a YouTube track with full metadata inside `Downloaded songs` using
+    /// the configured download format (M4A by default, or MP3/FLAC/WAV/custom).
     pub fn download_to_library(&self, track: &Track) -> Result<(Track, PathBuf), String> {
         let dir = downloads_dir();
-        let name = format!("{} - {}.m4a", sanitize_filename(&track.artist), sanitize_filename(&track.title));
+        let ext = self.download_prefs().target_ext();
+        let name = format!("{} - {}.{ext}", sanitize_filename(&track.artist), sanitize_filename(&track.title));
         let dst = dir.join(truncate_filename(&name, 150));
         self.download_to_path(track, &dst)
     }
 
     /// Saves a YouTube track with full metadata inside a Navidrome music folder
-    /// (`<folder>/<Artist>/<Title>.m4a`).
+    /// (`<folder>/<Artist>/<Title>.<ext>`).
     pub fn download_to_folder(&self, track: &Track, folder: &std::path::Path) -> Result<(Track, PathBuf), String> {
         let artist_dir = sanitize_filename(&crate::artists::first(&track.artist));
         let artist_dir = if artist_dir.is_empty() { "YouTube".to_string() } else { artist_dir };
-        let file_name = format!("{}.m4a", sanitize_filename(&track.title));
+        let ext = self.download_prefs().target_ext();
+        let file_name = format!("{}.{ext}", sanitize_filename(&track.title));
         let dst = folder.join(truncate_filename(&artist_dir, 80)).join(truncate_filename(&file_name, 140));
         self.download_to_path(track, &dst)
     }

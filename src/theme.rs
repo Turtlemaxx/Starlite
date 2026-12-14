@@ -161,6 +161,8 @@ pub struct LookPrefs {
     /// The click sound, and your own sound file for it.
     pub click: crate::sound::ClickSound,
     pub click_file: Option<PathBuf>,
+    /// Performance mode: cuts GPU/CPU load on older PCs without degrading the UI look.
+    pub perf_mode: bool,
 }
 
 impl Default for LookPrefs {
@@ -190,6 +192,7 @@ impl Default for LookPrefs {
             bar_hidden: Vec::new(),
             click: crate::sound::ClickSound::Classic,
             click_file: None,
+            perf_mode: false,
         }
     }
 }
@@ -198,6 +201,8 @@ impl Default for LookPrefs {
 static ACCENT: RwLock<Option<[u8; 3]>> = RwLock::new(None);
 /// Text size (1 = normal), as f32 bits.
 static TEXT_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+/// Performance mode (cuts GPU/CPU overhead while keeping the same look).
+static PERF_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The accent every theme uses for now (None: each theme's own).
 pub fn set_accent(c: Option<[u8; 3]>) {
@@ -209,6 +214,10 @@ pub fn set_accent(c: Option<[u8; 3]>) {
 
 pub fn text_scale() -> f32 {
     f32::from_bits(TEXT_SCALE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+pub fn perf_mode() -> bool {
+    PERF_MODE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 impl LookPrefs {
@@ -266,6 +275,7 @@ impl LookPrefs {
     pub fn apply(&self) {
         FLAT.store(self.style != Style::Liquid, std::sync::atomic::Ordering::Relaxed);
         TEXT_SCALE.store(self.text_size.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        PERF_MODE.store(self.perf_mode, std::sync::atomic::Ordering::Relaxed);
         crate::icons::set_weight(self.icon_weight);
         if self.accent_from == AccentFrom::Picked {
             set_accent(Some(self.accent));

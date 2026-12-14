@@ -475,6 +475,20 @@ impl Starlite {
         let ctx = ui.ctx().clone();
         let mut look = self.look.clone();
         let mut save = false;
+        let mut g = Group::new(ui, els, theme, x, y, w, Some("Performance"));
+        if switch_row(
+            ui,
+            theme,
+            &mut g,
+            Id::new("perf_mode"),
+            "Performance mode",
+            Some("Lowers GPU & CPU usage for older PCs while keeping the same look"),
+            &mut look.perf_mode,
+        ) {
+            self.sound.click();
+            save = true;
+        }
+        let y = g.end(els, ppp);
         let mut g = Group::new(ui, els, theme, x, y, w, Some("Sounds"));
         let r = g.row(ui, theme, 54.0);
         let cell = 74.0;

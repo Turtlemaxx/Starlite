@@ -1,6 +1,6 @@
 [package]
 name = "starlite"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 description = "Starlite - a liquid-glass music player"
 
@@ -23,6 +23,8 @@ md-5 = "0.10"
 discord-rich-presence = "1.1"
 getrandom = "0.2"
 lofty = "0.25"
+mp3lame-encoder = "0.3"
+flacenc = "0.5"
 # The keyboard's media keys and Windows' / Linux's media controls.
 # Local dates for the listening statistics.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

@@ -38,7 +38,8 @@
 - **Mini player** at the screen's edge while you're in another app.
 - **Looks:** Dark, Light, Cherry Blossom, Stars, Bubbles or your own colours, picture and CSS, in Simple, Glass or Liquid glass. Save looks and switch with one click.
 - **YouTube Music (Explore):** built-in pure-Rust YouTube Music discovery, live search with a Top Result showcase & hover music-video previews, mood/genre vibes, charts, artist/album/playlist pages, radio queues, and direct audio streaming through Starlite's own equalizer, effects, gapless & crossfade engine — no API key or embedded browser required.
-- **Full-metadata downloads:** click the download button on any YouTube song (on hover, in the player bar, or in Full screen) to save it with embedded title, artist, album and cover art straight into Downloaded Music, Liked Music, a local playlist, or a Navidrome playlist.
+- **Full-metadata downloads:** click the download button on any YouTube song (on hover, in the player bar, or in Full screen) to save it with embedded title, artist, album and cover art straight into Downloaded Music, Liked Music, a local playlist, or a Navidrome playlist. Auto-convert downloads to **MP3**, **FLAC**, **WAV**, or any custom format under Settings → YouTube.
+- **Performance mode:** toggle under Settings → General to cut GPU and CPU usage on older PCs while keeping the same look.
 - **Discord** status, **Last.fm** scrobbling, and updates with one click.
 
 <p align="center"><img src="docs/screenshots/settings-hub.png" width="720" alt="Settings → Hub"></p>

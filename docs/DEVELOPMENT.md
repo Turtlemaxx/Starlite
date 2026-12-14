@@ -160,10 +160,7 @@ folder (`%APPDATA%\LiteStar`: library, theme, logins, covers) to
   there's room), sidebar width and covers, which player bar buttons show,
   the CD shelf. **Mini player:** on / off, only while playing, always show
   the controls, cover colours, Edit (position, size, buttons).
-- **General:** the click sound (Classic, Soft, your own .wav / .mp3 / .ogg,
-  copied into `sounds`, first two seconds, levelled; or off), the version
-  and Check for updates, update notifications, the data folder, release
-  notes.
+- **General:** Performance mode (lighter GPU/CPU shader & repaint paths while keeping the same look), the click sound (Classic, Soft, your own .wav / .mp3 / .ogg, copied into `sounds`, first two seconds, levelled; or off), the version and Check for updates, update notifications, the data folder, release notes.
 - **Saved looks** (`looks.json`): theme, Custom colours and picture (its own
   copy in `backgrounds`), the theme's CSS, style and the look values, under
   a name. Switching to one restores all of it; a theme.css the look didn't
@@ -230,7 +227,9 @@ Google Cloud API key, WebView2, WebKitGTK, or external binaries required.
   to browse your own YouTube playlists.
 - Songs can be downloaded with full embedded metadata & cover art (`lofty`)
   into Downloaded Music, Liked Music, local playlists, or a Navidrome playlist
-  (via the configured Navidrome music folder + Subsonic rescan).
+  (via the configured Navidrome music folder + Subsonic rescan), with optional
+  auto-conversion (`src/convert.rs`) to MP3 (bundled LAME), FLAC (`flacenc`),
+  WAV, or any custom format via `ffmpeg`.
 - Your country's charts are picked from the system locale (override with
   `STARLITE_REGION=US`).
 

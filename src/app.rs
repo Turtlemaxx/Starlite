@@ -923,10 +923,16 @@ impl Starlite {
             _ => None,
         };
 
+        let ext_note = if matches!(track.source, Source::YouTube { .. }) {
+            let p = self.yt.download_prefs();
+            if p.auto_convert { format!(" ({})", p.target_ext().to_uppercase()) } else { String::new() }
+        } else {
+            String::new()
+        };
         let msg = match &target {
-            DownloadTarget::Downloads => format!("Downloading \u{201c}{title}\u{201d}…"),
-            DownloadTarget::LocalPlaylist { name, .. } => format!("Downloading \u{201c}{title}\u{201d} into {name}…"),
-            DownloadTarget::NavidromePlaylist { name, .. } => format!("Downloading \u{201c}{title}\u{201d} into Navidrome · {name}…"),
+            DownloadTarget::Downloads => format!("Downloading \u{201c}{title}\u{201d}{ext_note}…"),
+            DownloadTarget::LocalPlaylist { name, .. } => format!("Downloading \u{201c}{title}\u{201d}{ext_note} into {name}…"),
+            DownloadTarget::NavidromePlaylist { name, .. } => format!("Downloading \u{201c}{title}\u{201d}{ext_note} into Navidrome · {name}…"),
         };
         self.toast(msg);
 
@@ -2182,6 +2188,7 @@ impl Starlite {
             accent_on,
             bg_album: lk.backdrop == crate::theme::Backdrop::Album,
             desktop: false,
+            perf: lk.perf_mode,
         }
     }
 
@@ -2912,9 +2919,13 @@ impl eframe::App for Starlite {
         let bar_left = lerp(nav_w + 18.0, 18.0, fs);
         let bar = Rect::from_min_max(pos2(bar_left, full.bottom() - 18.0 - PLAYER_H), pos2(full.right() - 18.0, full.bottom() - 18.0));
         let nav = if in_fs { Rect::NOTHING } else { Rect::from_min_max(pos2(0.0, 0.0), pos2(nav_w, full.bottom())) };
-        let glow_target = if self.dialog.is_none() && pointer.is_some_and(|p| nav.contains(p) || bar.contains(p)) { 0.8 } else { 0.0 };
-        self.ptr_glow += (glow_target - self.ptr_glow) * (dt * 8.0).min(1.0);
-        animating |= (self.ptr_glow - glow_target).abs() > 0.003;
+        let glow_target = if !self.look.perf_mode && self.dialog.is_none() && pointer.is_some_and(|p| nav.contains(p) || bar.contains(p)) { 0.8 } else { 0.0 };
+        if self.look.perf_mode {
+            self.ptr_glow = 0.0;
+        } else {
+            self.ptr_glow += (glow_target - self.ptr_glow) * (dt * 8.0).min(1.0);
+            animating |= (self.ptr_glow - glow_target).abs() > 0.003;
+        }
 
         let mut els: Vec<El> = Vec::with_capacity(MAX_EL);
         let mut player_out = None;
@@ -2992,9 +3003,9 @@ impl eframe::App for Starlite {
                 }
             }
 
-            let ptr = pointer.unwrap_or(pos2(-1e4, -1e4));
+            let ptr = if self.look.perf_mode { pos2(-1e4, -1e4) } else { pointer.unwrap_or(pos2(-1e4, -1e4)) };
             let mut frame = self.base_frame(full, ppp, time, nav_w);
-            frame.pointer = [ptr.x * ppp, ptr.y * ppp, self.ptr_glow];
+            frame.pointer = [ptr.x * ppp, ptr.y * ppp, if self.look.perf_mode { 0.0 } else { self.ptr_glow }];
             frame.desktop = self.desktop_glass();
             self.set_frame(ui, slot, full, frame, &els);
 
@@ -3123,12 +3134,13 @@ impl eframe::App for Starlite {
         // that uneven pacing showed as flicker. A request a moment ahead is
         // painted once, on the next refresh.
         if animating {
-            ctx.request_repaint_after(Duration::from_micros(1));
+            let delay = if self.look.perf_mode { Duration::from_millis(16) } else { Duration::from_micros(1) };
+            ctx.request_repaint_after(delay);
         }
         let interval = if self.theme.animated() || self.fs_t > 0.0 {
-            33
+            if self.look.perf_mode { 50 } else { 33 }
         } else if self.playback_status() == Status::Playing {
-            250
+            if self.look.perf_mode { 500 } else { 250 }
         } else if self.theme == Theme::Custom && self.view == View::Settings {
             // Editing the theme's CSS: notice when the file is saved.
             1000
