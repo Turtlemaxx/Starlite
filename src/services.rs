@@ -78,8 +78,8 @@ impl Starlite {
             1 => server(Server::Jellyfin),
             2 => match self.yt.account() {
                 Some(name) => (format!("Signed in as {name}"), true),
-                None if self.yt.configured() => ("API key set".to_string(), true),
-                None => ("Not set up".to_string(), false),
+                None if self.yt.enabled() => ("Ready".to_string(), true),
+                None => ("Off".to_string(), false),
             },
             3 if self.dprefs.enabled && !self.dprefs.app_id.is_empty() => ("Status on".to_string(), true),
             3 if self.dprefs.enabled => ("Needs an Application ID".to_string(), false),
@@ -148,6 +148,26 @@ impl Starlite {
             let note = format!("{} is in the sidebar while it's connected. Only a login token is saved, never your password.", s.name());
             let g = p.layout(note, font(12.5, "regular"), theme.text_dim(), w.min(520.0));
             p.galley(pos2(x0, top + 142.0), g, theme.text_dim());
+            if s == Server::Navidrome {
+                let mut grp = crate::settings::Group::new(ui, els, theme, x0, top + 196.0, w.min(520.0), Some("Downloads to Navidrome"));
+                let folder = self.nd.music_folder();
+                let sub = folder
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "Not set — asked when downloading to a Navidrome playlist".to_string());
+                let r = grp.row(ui, theme, crate::settings::row_h(true));
+                let bw = crate::settings::button_w(ui, "Choose…", false).max(88.0);
+                crate::settings::row_label(ui, theme, r, "Music folder", Some(&sub), r.width() - bw - 16.0);
+                let br = Rect::from_min_size(pos2(r.right() - bw, r.center().y - 15.0), vec2(bw, 30.0));
+                if crate::settings::button(ui, icons, els, ppp, Id::new("nd_music_folder"), br, "Choose…", None, theme).clicked() {
+                    self.sound.click();
+                    if let Some(dir) = rfd::FileDialog::new().set_title("Choose your Navidrome music folder").pick_folder() {
+                        self.nd.set_music_folder(Some(dir));
+                        self.toast("Saved Navidrome music folder");
+                    }
+                }
+                let _ = grp.end(els, ppp);
+            }
             return;
         }
         p.text(pos2(x0, top + 34.0), Align2::LEFT_CENTER, "Sign in to play your server's playlists in Starlite.", font(13.5, "regular"), theme.text_dim());

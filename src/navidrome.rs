@@ -23,6 +23,10 @@ struct Conn {
     user: String,
     salt: String,
     token: String,
+    /// Optional local/network path to Navidrome's music library folder so
+    /// downloaded tracks can be placed directly into Navidrome and added to playlists.
+    #[serde(default)]
+    music_folder: Option<std::path::PathBuf>,
 }
 
 pub struct Navidrome {
@@ -148,18 +152,36 @@ impl Navidrome {
             return Err("Fill in the server address, username and password".into());
         }
         let salt = random_salt();
-        let c = Conn { url: normalize(url), user: user.trim().to_string(), token: md5_hex(&format!("{password}{salt}")), salt };
+        let prev_folder = self.conn.lock().unwrap().as_ref().and_then(|c| c.music_folder.clone());
+        let c = Conn { url: normalize(url), user: user.trim().to_string(), token: md5_hex(&format!("{password}{salt}")), salt, music_folder: prev_folder };
         self.call(&c, "ping", "")?;
-        if let Ok(s) = serde_json::to_string_pretty(&c) {
+        Self::save_conn(&c);
+        *ACTIVE.lock().unwrap() = Some(c.clone());
+        *self.conn.lock().unwrap() = Some(c);
+        Ok(())
+    }
+
+    fn save_conn(c: &Conn) {
+        if let Ok(s) = serde_json::to_string_pretty(c) {
             let f = file();
             if let Some(d) = f.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
             let _ = std::fs::write(f, s);
         }
-        *ACTIVE.lock().unwrap() = Some(c.clone());
-        *self.conn.lock().unwrap() = Some(c);
-        Ok(())
+    }
+
+    pub fn music_folder(&self) -> Option<std::path::PathBuf> {
+        self.conn.lock().unwrap().as_ref().and_then(|c| c.music_folder.clone())
+    }
+
+    pub fn set_music_folder(&self, folder: Option<std::path::PathBuf>) {
+        let mut guard = self.conn.lock().unwrap();
+        if let Some(c) = guard.as_mut() {
+            c.music_folder = folder;
+            Self::save_conn(c);
+            *ACTIVE.lock().unwrap() = Some(c.clone());
+        }
     }
 
     pub fn disconnect(&self) {
@@ -210,6 +232,63 @@ impl Navidrome {
         let r = self.call(&c, "search3", &format!("&query={}&songCount=500&artistCount=0&albumCount=0", enc(name)))?;
         let empty = Vec::new();
         Ok(r["searchResult3"]["song"].as_array().unwrap_or(&empty).iter().filter_map(song).collect())
+    }
+
+    /// Ask Navidrome to scan its music folder for newly added files.
+    pub fn start_scan(&self) -> Result<(), String> {
+        let c = self.current()?;
+        self.call(&c, "startScan", "").map(|_| ())
+    }
+
+    /// Whether Navidrome is currently scanning its library.
+    pub fn is_scanning(&self) -> Result<bool, String> {
+        let c = self.current()?;
+        let r = self.call(&c, "getScanStatus", "")?;
+        Ok(r["scanStatus"]["scanning"].as_bool().unwrap_or(false))
+    }
+
+    /// Adds a song (by Navidrome song ID) to an existing Navidrome playlist.
+    pub fn add_to_playlist(&self, playlist_id: &str, song_id: &str) -> Result<(), String> {
+        let c = self.current()?;
+        self.call(&c, "updatePlaylist", &format!("&playlistId={}&songIdToAdd={}", enc(playlist_id), enc(song_id)))
+            .map(|_| ())
+    }
+
+    /// Triggers a scan, waits briefly for Navidrome to index the new song,
+    /// then adds it directly to `playlist_id`.
+    pub fn scan_and_add_to_playlist(&self, title: &str, artist: &str, playlist_id: &str) -> Result<bool, String> {
+        let _ = self.start_scan();
+        let want_title = title.trim().to_lowercase();
+        let want_artist = crate::artists::first(artist).to_lowercase();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        // Wait for scan to finish (or check periodically for the newly indexed track).
+        for attempt in 0..16 {
+            std::thread::sleep(Duration::from_millis(if attempt == 0 { 900 } else { 1200 }));
+            let scanning = self.is_scanning().unwrap_or(false);
+            if !scanning || attempt >= 2 {
+                if let Ok(hits) = self.search_songs(title) {
+                    let found = hits.iter().find(|t| {
+                        let tl = t.title.trim().to_lowercase();
+                        let al = t.artist.trim().to_lowercase();
+                        (tl == want_title || tl.contains(&want_title))
+                            && (want_artist.is_empty() || al.contains(&want_artist) || want_artist.contains(&al))
+                    }).or_else(|| hits.iter().find(|t| t.title.trim().to_lowercase() == want_title));
+                    if let Some(track) = found {
+                        if let Source::Navidrome { song_id, .. } = &track.source {
+                            self.add_to_playlist(playlist_id, song_id)?;
+                            return Ok(true);
+                        }
+                    }
+                }
+                if !scanning && attempt >= 3 {
+                    break;
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+        }
+        Ok(false)
     }
 
     /// Where to stream a song from (None when not connected).

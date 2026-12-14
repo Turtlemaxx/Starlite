@@ -144,13 +144,13 @@ impl Preview {
 
     /// Starts previewing `track` (loads in the background). `stream`: a
     /// server's preview link (with a `{secs}` or `{ticks}` start in it). `online`: may look lyrics up on lrclib.net.
-    pub fn play(&mut self, track: &Track, stream: Option<String>, online: bool) {
+    pub fn play(&mut self, track: &Track, stream: Option<String>, online: bool, yt: Arc<crate::youtube::YouTube>) {
         if self.current.as_deref() == Some(track.id.as_str()) {
             return;
         }
         self.current = Some(track.id.clone());
         let g = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
-        if track.youtube_id().is_some() {
+        if track.youtube_id().is_some() && !yt.enabled() {
             let _ = self.tx.send(Cmd::Stop);
             return;
         }
@@ -194,13 +194,22 @@ impl Preview {
                     if gen.load(Ordering::SeqCst) != g {
                         return;
                     }
-                    let start = fit(pick(&|| loudest_ms(&bytes).unwrap_or(30_000)));
-                    let Ok(mut dec) = Decoder::new(Cursor::new(bytes)) else { return };
-                    // Get to the start here, not on the sound card's thread.
-                    if dec.try_seek(Duration::from_millis(start)).is_err() {
-                        skip_ms(&mut dec, start);
+                    if crate::m4a::is_mp4(&bytes) {
+                        let start = fit(pick(&|| guess_ms(t.duration_ms)));
+                        let Ok(mut dec) = crate::m4a::M4aDecoder::new(bytes) else { return };
+                        if dec.try_seek(Duration::from_millis(start)).is_err() {
+                            skip_ms(&mut dec, start);
+                        }
+                        Box::new(dec.convert_samples::<f32>().take_duration(Duration::from_millis(LENGTH_MS)))
+                    } else {
+                        let start = fit(pick(&|| loudest_ms(&bytes).unwrap_or(30_000)));
+                        let Ok(mut dec) = Decoder::new(Cursor::new(bytes)) else { return };
+                        // Get to the start here, not on the sound card's thread.
+                        if dec.try_seek(Duration::from_millis(start)).is_err() {
+                            skip_ms(&mut dec, start);
+                        }
+                        Box::new(dec.convert_samples::<f32>().take_duration(Duration::from_millis(LENGTH_MS)))
                     }
-                    Box::new(dec.convert_samples::<f32>().take_duration(Duration::from_millis(LENGTH_MS)))
                 }
                 (Source::Navidrome { .. } | Source::Jellyfin { .. }, Some(url)) => {
                     // The server starts the stream at the chorus (timeOffset)
@@ -219,6 +228,18 @@ impl Preview {
                     live.wait_for(64 * 1024);
                     let Ok(mut dec) = Decoder::new(live) else { return };
                     skip_ms(&mut dec, start % 1000);
+                    Box::new(dec.convert_samples::<f32>().take_duration(Duration::from_millis(LENGTH_MS)))
+                }
+                (Source::YouTube { video_id }, _) => {
+                    let Ok(bytes) = yt.load_audio(video_id) else { return };
+                    if gen.load(Ordering::SeqCst) != g {
+                        return;
+                    }
+                    let start = fit(pick(&|| guess_ms(t.duration_ms)));
+                    let Ok(mut dec) = crate::m4a::M4aDecoder::new(bytes) else { return };
+                    if dec.try_seek(Duration::from_millis(start)).is_err() {
+                        skip_ms(&mut dec, start);
+                    }
                     Box::new(dec.convert_samples::<f32>().take_duration(Duration::from_millis(LENGTH_MS)))
                 }
                 _ => return,
@@ -306,7 +327,10 @@ pub fn highlight_ms(ly: &Lyrics) -> Option<u64> {
 }
 
 /// Decodes (and drops) the first `ms` of a song.
-fn skip_ms<R: Read + Seek + Send + Sync + 'static>(dec: &mut Decoder<R>, ms: u64) {
+fn skip_ms<S: rodio::Source>(dec: &mut S, ms: u64)
+where
+    S::Item: rodio::Sample,
+{
     let n = ms * dec.sample_rate() as u64 * dec.channels() as u64 / 1000;
     let _ = dec.by_ref().take(n as usize).count();
 }
@@ -618,7 +642,7 @@ mod tests {
         let mut p = Preview::new();
         p.set_volume(0.0);
         let at = Instant::now();
-        p.play(&t, None, true);
+        p.play(&t, None, true, Arc::new(crate::youtube::YouTube::new()));
         while !p.audible() && at.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -666,7 +690,7 @@ mod tests {
         for t in songs.iter().take(6) {
             let Source::Navidrome { song_id, .. } = &t.source else { continue };
             let at = Instant::now();
-            p.play(t, nd.preview_url(song_id), true);
+            p.play(t, nd.preview_url(song_id), true, Arc::new(crate::youtube::YouTube::new()));
             while !p.audible() && at.elapsed() < Duration::from_secs(10) {
                 std::thread::sleep(Duration::from_millis(5));
             }

@@ -259,10 +259,11 @@ impl crate::app::Starlite {
         }
         let server: Arc<Mutex<Option<Result<Vec<Track>, String>>>> = Arc::default();
         let servers: Vec<crate::stream::Server> = [crate::stream::Server::Navidrome, crate::stream::Server::Jellyfin].into_iter().filter(|s| self.server_connected(*s).is_some()).collect();
-        if servers.is_empty() {
+        let yt_on = self.yt.enabled();
+        if servers.is_empty() && !yt_on {
             *server.lock().unwrap() = Some(Ok(Vec::new()));
         } else {
-            let (nd, jf, out, ctx, n) = (self.nd.clone(), self.jf.clone(), server.clone(), ctx.clone(), name.clone());
+            let (nd, jf, yt, out, ctx, n) = (self.nd.clone(), self.jf.clone(), self.yt.clone(), server.clone(), ctx.clone(), name.clone());
             std::thread::spawn(move || {
                 let mut found = Vec::new();
                 let mut error = None;
@@ -274,6 +275,11 @@ impl crate::app::Starlite {
                     match r {
                         Ok(list) => found.extend(list.into_iter().filter(|t| features(t, &n))),
                         Err(e) => error = Some(e),
+                    }
+                }
+                if yt_on {
+                    if let Ok(sr) = yt.search(&n, crate::ytmusic::SearchFilter::Songs) {
+                        found.extend(sr.tracks.into_iter().filter(|t| features(t, &n)));
                     }
                 }
                 *out.lock().unwrap() = Some(match error {

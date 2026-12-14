@@ -1,10 +1,9 @@
 //! Playback. One thread owns the audio device (rodio) and a mixer that never
 //! stops (`engine.rs`); songs are loaded on short-lived worker threads (local
-//! files are read from disk, server songs downloaded; YouTube songs play in
-//! YouTube's own player instead) and handed to the mixer when ready. The song
-//! that comes next is loaded ahead of time, so the mixer can start it without
-//! a gap or fade into it. A generation counter drops loads that were
-//! overtaken by a newer request.
+//! files are read from disk, server and YouTube songs downloaded) and handed
+//! to the mixer when ready. The song that comes next is loaded ahead of time,
+//! so the mixer can start it without a gap or fade into it. A generation
+//! counter drops loads that were overtaken by a newer request.
 
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -121,7 +120,7 @@ fn device_rate() -> u32 {
     rodio::cpal::default_host().default_output_device().and_then(|d| d.default_output_config().ok()).map(|c| c.sample_rate().0).filter(|r| (8_000..=384_000).contains(r)).unwrap_or(48_000)
 }
 
-fn load(track: &Track, stream: &Option<String>) -> Result<Vec<u8>, String> {
+fn load(track: &Track, stream: &Option<String>, yt: &crate::youtube::YouTube) -> Result<Vec<u8>, String> {
     match &track.source {
         Source::File { path } => std::fs::read(path).map_err(|e| format!("Can't open file: {e}")),
         Source::Navidrome { .. } => match stream {
@@ -132,13 +131,17 @@ fn load(track: &Track, stream: &Option<String>) -> Result<Vec<u8>, String> {
             Some(url) => fetch(url),
             None => Err("Connect to Jellyfin to play this song".to_string()),
         },
-        // YouTube songs play in YouTube's own embedded player, never here.
-        Source::YouTube { .. } => Err("YouTube songs play in the YouTube player".to_string()),
+        Source::YouTube { video_id } => {
+            if !yt.enabled() {
+                return Err("YouTube is turned off (Settings → YouTube)".to_string());
+            }
+            yt.load_audio(video_id)
+        }
     }
 }
 
 impl Audio {
-    pub fn new(ctx: egui::Context) -> Audio {
+    pub fn new(ctx: egui::Context, yt: Arc<crate::youtube::YouTube>) -> Audio {
         let shared = Arc::new(Mutex::new(Shared { status: Status::Idle, track: None, finished: 0, advanced: 0, serial: 0, pos_ms: 0, dur_ms: 0, pos_at: Instant::now(), speed: 1.0 }));
         let (tx, rx) = channel::<Cmd>();
         let sh = shared.clone();
@@ -186,6 +189,10 @@ impl Audio {
                     ctx.request_repaint();
                 };
                 let deck = |id: u64, bytes: Vec<u8>, dur_ms: u64| -> Result<Deck, String> {
+                    if crate::m4a::is_mp4(&bytes) {
+                        let dec = crate::m4a::M4aDecoder::new(bytes)?;
+                        return Ok(Deck::new(id, dec, dur_ms, rate));
+                    }
                     let opus = is_opus(&bytes);
                     let dec = Decoder::new(Cursor::new(bytes)).map_err(|e| {
                         if opus {
@@ -229,9 +236,9 @@ impl Audio {
                                         s.pos_at = Instant::now();
                                         s.track = Some(t.clone());
                                     });
-                                    let tx = own_tx.clone();
+                                    let (tx, yt) = (own_tx.clone(), yt.clone());
                                     std::thread::spawn(move || {
-                                        let _ = tx.send(match load(&t, &stream) {
+                                        let _ = tx.send(match load(&t, &stream, &yt) {
                                             Ok(b) => Cmd::Ready(g, b),
                                             Err(e) => Cmd::Fail(g, e),
                                         });
@@ -271,9 +278,9 @@ impl Audio {
                         Ok(Cmd::Fail(g, e)) if g == current => set(&|s| s.status = Status::Error(e.clone())),
                         Ok(Cmd::Ready(..) | Cmd::Fail(..)) => {} // stale load
                         Ok(Cmd::Preload(id, t, stream)) => {
-                            let (after, tx) = (current, own_tx.clone());
+                            let (after, tx, yt) = (current, own_tx.clone(), yt.clone());
                             std::thread::spawn(move || {
-                                if let Ok(b) = load(&t, &stream) {
+                                if let Ok(b) = load(&t, &stream, &yt) {
                                     let _ = tx.send(Cmd::NextReady(after, id, t, b));
                                 }
                             });

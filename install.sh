@@ -3,10 +3,10 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/Turtlemaxx/Starlite/main/install.sh | bash
 #
-# Installs what Starlite needs from your distribution (GTK, WebKitGTK for the
-# YouTube player, GStreamer codecs, ALSA), then the newest Starlite release
-# into your home folder: ~/.local/lib/starlite, the `starlite` command in
-# ~/.local/bin and an entry in your app menu. Starlite updates itself there.
+# Installs what Starlite needs from your distribution (ALSA, X11/OpenGL,
+# fontconfig), then the newest Starlite release into your home folder:
+# ~/.local/lib/starlite, the `starlite` command in ~/.local/bin and an entry
+# in your app menu. Starlite updates itself there.
 #
 #   ... | bash -s -- --uninstall      removes it again (your settings stay in
 #                                     ~/.local/share/Starlite)
@@ -42,19 +42,15 @@ install_deps() {
         local alsa="libasound2"
         apt-cache show libasound2t64 >/dev/null 2>&1 && alsa="libasound2t64"
         $sudo apt-get update -q
-        $sudo apt-get install -y -q libgtk-3-0 libwebkit2gtk-4.1-0 "$alsa" libxkbcommon-x11-0 libgl1 \
-            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav fontconfig xdg-utils
+        $sudo apt-get install -y -q "$alsa" libxkbcommon-x11-0 libgl1 fontconfig xdg-utils
     elif command -v dnf >/dev/null 2>&1; then
-        $sudo dnf install -y gtk3 webkit2gtk4.1 alsa-lib libxkbcommon-x11 mesa-libGL \
-            gstreamer1-plugins-good gstreamer1-plugins-bad-free fontconfig xdg-utils
+        $sudo dnf install -y alsa-lib libxkbcommon-x11 mesa-libGL fontconfig xdg-utils
     elif command -v pacman >/dev/null 2>&1; then
-        $sudo pacman -S --needed --noconfirm gtk3 webkit2gtk-4.1 alsa-lib libxkbcommon-x11 mesa \
-            gst-plugins-good gst-plugins-bad gst-libav fontconfig xdg-utils
+        $sudo pacman -S --needed --noconfirm alsa-lib libxkbcommon-x11 mesa fontconfig xdg-utils
     elif command -v zypper >/dev/null 2>&1; then
-        $sudo zypper --non-interactive install gtk3 libwebkit2gtk-4_1-0 alsa libxkbcommon-x11-0 Mesa-libGL1 \
-            gstreamer-plugins-good gstreamer-plugins-bad fontconfig xdg-utils
+        $sudo zypper --non-interactive install alsa libxkbcommon-x11-0 Mesa-libGL1 fontconfig xdg-utils
     else
-        say "Couldn't tell your package manager. Starlite needs: GTK 3, WebKitGTK 4.1, ALSA, GStreamer (good, bad, libav), fontconfig."
+        say "Couldn't tell your package manager. Starlite needs: ALSA, libxkbcommon-x11, OpenGL, fontconfig."
     fi
 }
 if [ "${STARLITE_NO_DEPS:-}" != "1" ]; then

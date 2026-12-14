@@ -214,27 +214,25 @@ folder (`%APPDATA%\LiteStar`: library, theme, logins, covers) to
   drive the equalizer. YouTube songs have no preview. Click a case or spine
   to play the song.
 
-## YouTube
+## YouTube Music
 
-Charts and playlists come from Google's official **YouTube Data API v3**.
-Songs play in YouTube's **official embedded player** (in a WebView2 card).
-YouTube requires that player to stay visible while it plays, and its ads are
-untouched. They're gone if you're signed in with YouTube Premium. YouTube
-songs can't be downloaded.
+Explore, search, artist/album/playlist details, radio (`RDAMVM`), and direct
+M4A audio playback are implemented in pure Rust (`src/youtube.rs`,
+`src/ytmusic.rs`, `src/m4a.rs`) using YouTube Music's InnerTube endpoints — no
+Google Cloud API key, WebView2, WebKitGTK, or external binaries required.
 
-Connect in Settings → YouTube, either way:
-
-- **Sign in with Google.** Whoever builds Starlite creates one free "Desktop
-  app" OAuth client in Google Cloud and either builds with
-  `STARLITE_GOOGLE_CLIENT_ID` / `STARLITE_GOOGLE_CLIENT_SECRET` or saves the
-  downloaded client JSON as `%APPDATA%\Starlite\google_oauth.json`. Until
-  Google verifies the app, sign-in works for up to 100 test users.
-- **API key.** Create a free key in Google Cloud (enable YouTube Data API
-  v3 → Credentials) and paste it in. Default quota: 10,000 units/day. One
-  Explore refresh costs about 300.
-
-Your country's charts are picked from the Windows region (override with
-`STARLITE_REGION=US`).
+- Streams are resolved, downloaded in parallel chunks, cached on disk (250 MB
+  LRU under `%APPDATA%\Starlite\cache\yt`), remuxed from fragmented DASH MP4
+  to fast-start M4A (`src/m4a.rs`), and decoded directly through `symphonia`
+  into Starlite's own mixer (`src/engine.rs` / `src/dsp.rs`), so equalizer,
+  effects, gapless, crossfade, and CD shelf previews work on YouTube songs too.
+- Optional YouTube sign-in (Settings → YouTube) uses the TV device-code flow
+  to browse your own YouTube playlists.
+- Songs can be downloaded with full embedded metadata & cover art (`lofty`)
+  into Downloaded Music, Liked Music, local playlists, or a Navidrome playlist
+  (via the configured Navidrome music folder + Subsonic rescan).
+- Your country's charts are picked from the system locale (override with
+  `STARLITE_REGION=US`).
 
 ## How the sound gets out
 
@@ -293,8 +291,9 @@ they stay sharp at any size and mid-animation.
 | `src/meta.rs` | tags, cover art and lyrics from audio files |
 | `src/lyrics.rs` | lyrics lookup on lrclib.net, cache |
 | `src/audio.rs` | playback: device, loading songs, lining up the next one |
-| `src/youtube.rs` | YouTube Data API client (Google sign-in / API key) |
-| `src/ytplayer.rs` | YouTube's embedded player in a WebView2 card |
+| `src/youtube.rs` | Pure-Rust YouTube Music InnerTube client, stream cache, downloads & TV OAuth |
+| `src/ytmusic.rs` | YouTube Music InnerTube JSON mappers, search ranking & URL parser |
+| `src/m4a.rs` | Pure-Rust DASH fMP4 → fast-start M4A remuxer & direct `symphonia` decoder |
 | `src/library.rs` | playlists, Liked, Downloaded, `library.json` |
 | `src/glass.rs` | glass shader + renderer |
 | `src/logo.rs` | sidebar logo + window icon |
@@ -372,10 +371,8 @@ through `#[path]` in main.rs), with the same functions:
   over the mini player) Starlite tells `unix.rs` each frame (`note_*`).
   Without panel sizes, the work area is the whole monitor, and the mini
   player grows in place instead of sliding past the edge.
-- **YouTube on Linux:** WebKitGTK through wry, as a child of the X11 window.
-  GTK gets its turn every frame while the player exists. The player page is
-  served from `http://127.0.0.1:<port>` (a real origin for YouTube's embed
-  rules).
+- **YouTube on Linux:** pure-Rust InnerTube + `symphonia` M4A decoding — no
+  WebKitGTK or GStreamer required.
 - Fonts: fontconfig (`fc-list`); the UI font is the first of Inter, Noto
   Sans, Cantarell, Ubuntu, Open Sans, DejaVu Sans, Liberation Sans that's
   there. Data in `$XDG_DATA_HOME/Starlite`, downloads in `~/Music/Starlite`.
@@ -399,7 +396,7 @@ through `#[path]` in main.rs), with the same functions:
   Starlite.exe`, and also runs without a window: `--silent [--dir <folder>]
   [--no-desktop]`, `--uninstall --silent [--delete-data]`.
 - **Linux:** built in an Ubuntu 22.04 environment (glibc 2.35, so it runs on
-  older systems too) with the GTK 3, WebKitGTK 4.1 and ALSA dev packages,
+  older systems too) with the ALSA dev package,
   stripped, packed as `starlite`, `starlite.png`, `THIRD-PARTY-NOTICES.txt`.
   `install.sh` (in the repo, served raw) installs the system packages, the
   newest release (checked against its checksum) into `~/.local/lib/starlite`,

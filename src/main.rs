@@ -21,6 +21,7 @@ mod library;
 mod logo;
 mod lfmstats;
 mod lyrics;
+mod m4a;
 mod media;
 mod m3u;
 mod meta;
@@ -49,18 +50,15 @@ mod win;
 #[path = "unix.rs"]
 mod win;
 mod youtube;
-mod ytplayer;
+mod ytmusic;
 
 fn main() -> Result<(), eframe::Error> {
     library::migrate_old_data();
     // Linux: X11 (XWayland on a Wayland desktop), where the mini player can
-    // be placed at the screen's edge and kept on top, and the YouTube player
-    // can sit inside the window. Wayland allows neither.
+    // be placed at the screen's edge and kept on top. Wayland disallows that.
     #[cfg(target_os = "linux")]
     {
         std::env::remove_var("WAYLAND_DISPLAY");
-        // GTK (the YouTube player) would still find Wayland's default socket.
-        std::env::set_var("GDK_BACKEND", "x11");
     }
     // Debug: STARLITE_POS=x,y opens the window there (tests park it off-screen).
     let pos = std::env::var("STARLITE_POS").ok().and_then(|v| {

@@ -83,6 +83,8 @@ pub enum Action {
     Like,
     /// Open the add-to-playlist popover above this point.
     AddTo(Pos2),
+    /// Open the download-to-playlist / Navidrome popover at this point.
+    Download(Pos2),
     OpenLink(String),
     Volume(f32),
     /// Jump to this many seconds into the song.
@@ -434,21 +436,21 @@ impl Player {
             ctl.push(Rect::from_center_size(c, Vec2::splat(34.0)));
         }
 
-        // YouTube's terms don't allow downloading its songs; local
-        // files are already in Downloaded Music. (Navidrome downloads later.)
         if let Some(dl_c) = dl_c {
-            let remote = now.track.and_then(|t| t.source_name());
-            let dl = round_button(ui, id.with("dl"), dl_c, 34.0, 0.0, 0.0, ppp, els, false);
-            let dl_tip = if remote.is_some() {
-                "YouTube doesn't allow downloading songs in other apps"
-            } else if has_track {
-                "Already in Downloaded Music"
-            } else {
-                "Download"
-            };
-            dl.on_hover_text(dl_tip);
-            let sc = remote.is_some();
-            icons.paint(ui, if has_track && !sc { "check" } else { "download" }, dl_c, 17.0, dim.gamma_multiply(if has_track { 1.0 } else { 0.6 }));
+            let is_local = now.track.is_some_and(|t| matches!(t.source, crate::library::Source::File { .. }));
+            let dl = round_button(ui, id.with("dl"), dl_c, 34.0, 0.0, 0.0, ppp, els, has_track)
+                .on_hover_text(if !has_track {
+                    "Download"
+                } else if is_local {
+                    "Already in Downloaded Music (click to save to a playlist or Navidrome)"
+                } else {
+                    "Download to playlist or Navidrome"
+                });
+            if dl.clicked() && has_track {
+                out.clicked = true;
+                out.actions.push(Action::Download(dl_c));
+            }
+            icons.paint(ui, if is_local { "check" } else { "download" }, dl_c, 17.0, if has_track { fg } else { dim });
         }
         if let Some(add_c) = add_c {
             let add = round_button(ui, id.with("add"), add_c, 34.0, 0.0, 0.0, ppp, els, has_track).on_hover_text("Add to playlist");

@@ -47,7 +47,6 @@ impl Starlite {
     pub fn draw_fx_popover(&mut self, ui: &mut Ui, ppp: f32, dt: f32, full: Rect, time: f32, nav_w: f32, animating: &mut bool) {
         let theme = self.theme;
         let ctx = ui.ctx().clone();
-        let yt = self.now_is_youtube();
         let Some(pop) = self.fx_pop.as_mut() else { return };
         pop.open_t = (pop.open_t + dt * 8.0).min(1.0);
         if pop.open_t < 1.0 {
@@ -68,7 +67,7 @@ impl Starlite {
         let mut released = false;
         let mut ticks: Vec<f32> = Vec::new();
         for (k, spec) in SPECS.iter().enumerate() {
-            let off = k == 1 && yt;
+            let off = false;
             let top = panel.top() + 22.0 + k as f32 * 72.0;
             let line = Rect::from_min_max(pos2(panel.left() + 22.0, top + 32.0), pos2(panel.right() - 22.0, top + 32.0));
             let x_of = |v: f32| line.left() + (v - spec.min) / (spec.max - spec.min) * line.width();
@@ -156,9 +155,6 @@ impl Starlite {
         if (values[0] - self.fx.speed).abs() > 1e-4 {
             self.fx.speed = values[0];
             self.audio.set_speed(values[0]);
-            if let Some(p) = self.ytp.as_mut() {
-                p.set_speed(values[0]);
-            }
         }
         if (values[1] - self.fx.bass).abs() > 1e-4 {
             // The quick slider is the Bass effect: away from zero switches it on.

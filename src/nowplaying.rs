@@ -72,39 +72,53 @@ pub fn cover_bytes(uri: &str) -> Option<Vec<u8>> {
 }
 
 impl Starlite {
-    /// Draws the view; returns where the YouTube video should sit (if any).
+    /// Draws the fullscreen Now Playing view.
     #[allow(clippy::too_many_arguments)]
-    pub fn now_playing_view(&mut self, ui: &mut Ui, icons: &mut Icons, els: &mut Vec<El>, ppp: f32, dt: f32, area: Rect, alpha: f32, animating: &mut bool) -> Option<Rect> {
+    pub fn now_playing_view(&mut self, ui: &mut Ui, icons: &mut Icons, els: &mut Vec<El>, ppp: f32, dt: f32, area: Rect, alpha: f32, animating: &mut bool) {
         let _ = (els, ppp);
-        let Some(track) = self.current_track() else { return None };
+        let Some(track) = self.current_track() else { return };
         let white = Color32::WHITE.gamma_multiply(alpha);
         let dim = Color32::from_white_alpha(170).gamma_multiply(alpha);
         let faint = Color32::from_white_alpha(110).gamma_multiply(alpha);
         let p = ui.painter().clone();
 
         let lyrics: Option<Lyrics> = self.lyrics.as_ref().filter(|(id, _)| *id == track.id).and_then(|(_, l)| l.clone());
-        let is_video = track.youtube_id().is_some();
         let two_col = lyrics.is_some();
 
-        // Left: cover (or the video) + text.
+        // Left: cover + text.
         let col = if two_col { Rect::from_min_max(area.min, pos2(area.left() + area.width() * 0.46, area.bottom())) } else { area };
-        let mut video_rect = None;
-        let (art, text_top) = if is_video {
-            let w = (col.width() - 80.0).min((area.height() - 160.0) * 16.0 / 9.0).max(356.0);
-            let h = (w * 9.0 / 16.0).max(200.0);
-            let r = Rect::from_center_size(pos2(col.center().x, area.top() + (area.height() - 120.0) * 0.5), vec2(w, h));
-            video_rect = Some(r);
-            (r, r.bottom() + 28.0)
-        } else {
-            let size = (col.width() - 120.0).min(area.height() - 170.0).clamp(160.0, 520.0);
-            let r = Rect::from_center_size(pos2(col.center().x, area.top() + (area.height() - 120.0) * 0.5), Vec2::splat(size));
+        let size = (col.width() - 120.0).min(area.height() - 170.0).clamp(160.0, 520.0);
+        let art = Rect::from_center_size(pos2(col.center().x, area.top() + (area.height() - 120.0) * 0.5), Vec2::splat(size));
+        let mut dl_click: Option<egui::Pos2> = None;
+        {
             let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(area));
             cu.set_opacity(alpha);
             // Soft shadow under the cover.
-            cu.painter().add(egui::epaint::Shadow { offset: [0, 18], blur: 48, spread: 0, color: Color32::from_black_alpha(110) }.as_shape(r, egui::CornerRadius::same(22)));
-            cover(&cu, icons, r, track.artwork.as_deref(), 22.0, "disc-3", self.theme);
-            (r, r.bottom() + 30.0)
-        };
+            cu.painter().add(egui::epaint::Shadow { offset: [0, 18], blur: 48, spread: 0, color: Color32::from_black_alpha(110) }.as_shape(art, egui::CornerRadius::same(22)));
+            cover(&cu, icons, art, track.artwork.as_deref(), 22.0, "disc-3", self.theme);
+            // Top-right download button on cover hover in Fullscreen Now Playing.
+            let blocked = self.overlay_open();
+            let art_hovered = !blocked && cu.rect_contains_pointer(art);
+            let dc = art.right_top() + vec2(-28.0, 28.0);
+            let dr = cu.interact(Rect::from_center_size(dc, Vec2::splat(38.0)), egui::Id::new("fs_cover_dl"), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Download to playlist or Navidrome");
+            let show = ui.ctx().animate_bool_with_time(egui::Id::new("fs_cover_dl_h"), art_hovered || dr.hovered(), 0.16);
+            if show > 0.01 {
+                let bh = ui.ctx().animate_bool_with_time(egui::Id::new("fs_cover_dl_b"), dr.hovered(), 0.12);
+                cu.painter().circle_filled(dc, 18.0 * (0.85 + 0.15 * show), Color32::from_black_alpha(((135.0 + 55.0 * bh) * show * alpha) as u8));
+                icons.paint(&cu, "download", dc, 16.0, Color32::WHITE.gamma_multiply(show * alpha));
+            }
+            if dr.clicked() && !blocked {
+                dl_click = Some(dc);
+            }
+        }
+        if let Some(at) = dl_click {
+            self.sound.click();
+            let ctx = ui.ctx().clone();
+            self.open_download_popover(&ctx, at, track.clone());
+        }
+        let text_top = art.bottom() + 30.0;
         let tw = art.width().max(320.0);
         text_trunc(&p, pos2(art.center().x, text_top + 6.0), Align2::CENTER_CENTER, &track.title, font(26.0, "bold"), white, tw);
         let sub = match track.source_name() {
@@ -115,7 +129,7 @@ impl Starlite {
         if let Some(album) = &track.album {
             text_trunc(&p, pos2(art.center().x, text_top + 62.0), Align2::CENTER_CENTER, album, font(13.5, "regular"), faint, tw);
         }
-        if !two_col && !is_video {
+        if !two_col {
             let looked = self.lyrics.as_ref().is_some_and(|(id, _)| *id == track.id);
             let note = match (looked, self.lprefs.online) {
                 (true, true) => "No lyrics found",
@@ -133,7 +147,6 @@ impl Starlite {
             let lr = Rect::from_min_max(pos2(col.right() + 20.0, area.top() + 20.0), pos2(area.right() - 40.0, area.bottom() - 20.0));
             self.draw_lyrics(ui, lr, &ly, dt, alpha, animating);
         }
-        video_rect
     }
 
     fn draw_lyrics(&mut self, ui: &mut Ui, r: Rect, ly: &Lyrics, dt: f32, alpha: f32, animating: &mut bool) {

@@ -56,6 +56,68 @@ pub fn read(path: &Path) -> Meta {
     m
 }
 
+/// Write full tags (title, artist, album artist, album, comment, front cover art)
+/// into an audio file (M4A/MP4, MP3, FLAC, OGG).
+pub fn write_tags(
+    path: &Path,
+    title: &str,
+    artist: &str,
+    album: Option<&str>,
+    comment: Option<&str>,
+    cover_bytes: Option<&[u8]>,
+) -> Result<(), String> {
+    use lofty::config::WriteOptions;
+    use lofty::picture::Picture;
+    use lofty::tag::Tag;
+
+    let mut file = lofty::probe::Probe::open(path)
+        .map_err(|e| format!("Couldn't open file for tagging: {e}"))?
+        .read()
+        .map_err(|e| format!("Couldn't read audio container for tagging: {e}"))?;
+
+    let tag_type = file.primary_tag_type();
+    let tag = match file.primary_tag_mut() {
+        Some(t) => t,
+        None => {
+            file.insert_tag(Tag::new(tag_type));
+            file.primary_tag_mut().ok_or("Couldn't create metadata tag")?
+        }
+    };
+
+    if !title.trim().is_empty() {
+        tag.set_title(title.trim().to_string());
+    }
+    if !artist.trim().is_empty() {
+        tag.set_artist(artist.trim().to_string());
+        tag.insert_text(ItemKey::AlbumArtist, artist.trim().to_string());
+    }
+    if let Some(al) = album.map(str::trim).filter(|a| !a.is_empty()) {
+        tag.set_album(al.to_string());
+    }
+    if let Some(c) = comment.map(str::trim).filter(|c| !c.is_empty()) {
+        tag.set_comment(c.to_string());
+    }
+    if let Some(bytes) = cover_bytes.filter(|b| b.len() >= 16) {
+        let mime = if bytes.starts_with(b"\x89PNG") {
+            MimeType::Png
+        } else {
+            MimeType::Jpeg
+        };
+        // Clear any existing cover art before embedding the fresh cover.
+        while !tag.pictures().is_empty() {
+            tag.remove_picture(0);
+        }
+        let pic = Picture::unchecked(bytes.to_vec())
+            .pic_type(PictureType::CoverFront)
+            .mime_type(mime)
+            .build();
+        tag.push_picture(pic);
+    }
+
+    tag.save_to_path(path, WriteOptions::default())
+        .map_err(|e| format!("Couldn't save metadata tags: {e}"))
+}
+
 /// One lyrics line; `at_ms` is set for synced (LRC) lyrics.
 #[derive(Clone, Debug, Default)]
 pub struct Line {

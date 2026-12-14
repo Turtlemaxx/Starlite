@@ -112,7 +112,7 @@ impl Starlite {
             self.load_lyrics(&ctx);
         }
         let y = g.end(els, ppp);
-        let y = note(ui, theme, x, y, w, "Crossfade: songs fade into each other for this long. Off: the next song starts the moment the last one ends, with no gap. YouTube songs always start on their own.");
+        let y = note(ui, theme, x, y, w, "Crossfade: songs fade into each other for this long. Off: the next song starts the moment the last one ends, with no gap.");
 
         // Server songs.
         let mut g = Group::new(ui, els, theme, x, y, w, Some("Songs from Navidrome and Jellyfin"));

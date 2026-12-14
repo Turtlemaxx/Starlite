@@ -24,14 +24,12 @@ use crate::sound::Sound;
 use crate::stream::Server;
 use crate::theme::Theme;
 use crate::widgets::{field, font, icon_button, pill, playlist_cover, text_trunc};
-use crate::youtube::{RemotePlaylist, YouTube};
-use crate::ytplayer::{YtEvent, YtPlayer};
+use crate::youtube::{RemotePlaylist, TvDeviceCode, YouTube, YtAlbumCard, YtArtistDetails, YtExploreData, YtSearchResults};
+use crate::ytmusic::{parse_youtube_url, SearchFilter, YtLinkTarget};
 
 pub const NAV_MINI: f32 = 80.0;
 pub const PLAYER_H: f32 = 66.0;
 const TREE_SIZE: [f32; 2] = [540.0, 450.0];
-/// The YouTube player card (16:9, at least 200 px tall per YouTube's embed rules).
-pub const VIDEO: [f32; 2] = [356.0, 200.0];
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum View {
@@ -42,8 +40,10 @@ pub enum View {
     Settings,
     /// A local playlist (incl. Liked / Downloaded) by id.
     Playlist(String),
-    /// A YouTube playlist opened from Explore, or a Navidrome playlist.
+    /// A YouTube playlist/album opened from Explore, or a Navidrome/Jellyfin playlist.
     YtPlaylist,
+    /// A YouTube Music artist page opened from Explore or Search.
+    YtArtist,
     /// A music server (Navidrome, Jellyfin): connect, then its playlists.
     Server(Server),
 }
@@ -62,12 +62,17 @@ enum NavKey {
 }
 
 pub enum Job {
-    Explore(Result<(Vec<Track>, Vec<RemotePlaylist>), String>),
-    YtPlaylist(String, Result<Vec<Track>, String>),
+    Explore(Result<YtExploreData, String>),
+    YtSearch(u64, Result<YtSearchResults, String>),
+    YtPlaylist(String, Result<(Option<RemotePlaylist>, Vec<Track>), String>),
+    YtArtist(String, Result<YtArtistDetails, String>),
+    YtRadio(Result<Vec<Track>, String>),
+    YtUrlTrack(Result<Track, String>),
+    YtDownload(DownloadTarget, String, Result<DownloadDone, String>),
+    YtDeviceCode(Result<TvDeviceCode, String>),
     YtSignIn(Result<String, String>),
     Palette(String, Option<[[f32; 3]; 4]>),
     Lyrics(String, Option<Lyrics>),
-    YtKeyTest(Result<(), String>),
     SrvConnect(Server, Result<(), String>),
     SrvPlaylists(Server, Result<Vec<RemotePlaylist>, String>),
     /// The custom theme's picture, read (for that path).
@@ -92,12 +97,31 @@ pub struct ExploreState {
     pub loading: bool,
     pub error: Option<String>,
     pub charts: Vec<Track>,
+    pub albums: Vec<YtAlbumCard>,
     pub playlists: Vec<RemotePlaylist>,
+    pub account_playlists: Vec<RemotePlaylist>,
     pub loaded: bool,
-    pub chart_scroll: f32,
-    pub chart_scroll_to: f32,
-    pub pl_scroll: f32,
-    pub pl_scroll_to: f32,
+    pub query: String,
+    pub last_query: String,
+    /// Timestamp when `query` was last edited (for debounced live search).
+    pub query_edited_at: Option<f64>,
+    pub filter: SearchFilter,
+    pub search_seq: u64,
+    pub searching: bool,
+    pub search_error: Option<String>,
+    pub search_results: Option<YtSearchResults>,
+    pub featured_idx: usize,
+    pub rows: std::collections::HashMap<String, (f32, f32)>,
+    pub height: f32,
+}
+
+pub struct YtArtistView {
+    pub id: String,
+    pub name: String,
+    pub artwork: Option<String>,
+    pub details: Option<Result<YtArtistDetails, String>>,
+    pub rows: std::collections::HashMap<String, (f32, f32)>,
+    pub height: f32,
 }
 
 pub struct RemoteView {
@@ -109,6 +133,24 @@ pub struct RemoteView {
     pub tracks: Option<Result<Vec<Track>, String>>,
 }
 
+#[derive(Clone, Debug)]
+pub enum DownloadTarget {
+    Downloads,
+    LocalPlaylist { id: String, name: String },
+    NavidromePlaylist { id: String, name: String },
+}
+
+pub enum DownloadDone {
+    Local(Track),
+    Navidrome { added: bool },
+}
+
+pub struct DownloadPop {
+    pub anchor: Pos2,
+    pub track: Track,
+    pub open_t: f32,
+}
+
 pub struct Dialog {
     pub name: String,
     pub cover: Cover,
@@ -116,6 +158,8 @@ pub struct Dialog {
     pub open_t: f32,
     /// Add this song once the playlist exists (from the player's "+").
     pub add_after: Option<Track>,
+    /// Download this song with full metadata into the playlist once it exists.
+    pub download_after: Option<Track>,
     /// Songs loaded from an .m3u file (and how many weren't found).
     pub import: Option<(Vec<Track>, usize)>,
     /// The sidebar category it was started from (its place in the layout).
@@ -170,15 +214,15 @@ pub struct Starlite {
     pub discord: crate::discord::Discord,
     pub dprefs: crate::discord::DiscordPrefs,
     pub dc_id_input: String,
-    pub ytp: Option<YtPlayer>,
     /// Media keys and the system's media controls.
     pub media: crate::media::Media,
     /// The song that's playing (or loading / paused), from any source.
     pub now: Option<Track>,
     pub yt_busy: bool,
     pub yt_status: Option<(bool, String)>,
-    pub yt_key_input: String,
-    /// Where the YouTube video card sits this frame (overlays avoid it).
+    pub yt_device_code: Option<TvDeviceCode>,
+    pub yt_artist: Option<YtArtistView>,
+    /// Legacy placeholder kept for overlay layout helpers.
     pub card: Option<Rect>,
     /// Fullscreen Now Playing.
     pub fullscreen: bool,
@@ -216,6 +260,7 @@ pub struct Starlite {
     pub mini: crate::mini::Mini,
     pub dialog: Option<Dialog>,
     pub popover: Option<Popover>,
+    pub dl_pop: Option<DownloadPop>,
     pub fx_pop: Option<FxPop>,
     /// Listening statistics, and the Hub page's state.
     pub stats: crate::stats::Stats,
@@ -496,7 +541,8 @@ impl Starlite {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         install_fonts(&cc.egui_ctx, None);
         cc.egui_ctx.options_mut(|o| o.repaint_on_widget_change = false);
-        let audio = Audio::new(cc.egui_ctx.clone());
+        let yt = Arc::new(YouTube::new());
+        let audio = Audio::new(cc.egui_ctx.clone(), yt.clone());
         let player = Player::new();
         audio.set_volume(player.effective_volume());
         let (jobs_tx, jobs_rx) = channel();
@@ -512,7 +558,8 @@ impl Starlite {
             logo: Default::default(),
             lib: Library::load(),
             audio,
-            yt_key_input: String::new(),
+            yt_device_code: None,
+            yt_artist: None,
             card: None,
             fullscreen: false,
             fs_t: 0.0,
@@ -523,7 +570,7 @@ impl Starlite {
             palette: DEFAULT_PALETTE,
             palette_target: DEFAULT_PALETTE,
             palette_for: None,
-            yt: Arc::new(YouTube::new()),
+            yt,
             nd: Arc::new(crate::navidrome::Navidrome::load()),
             ndst: NdState::default(),
             jf: Arc::new(crate::jellyfin::Jellyfin::load()),
@@ -534,7 +581,6 @@ impl Starlite {
             discord: crate::discord::Discord::start(),
             dc_id_input: crate::discord::DiscordPrefs::load().app_id,
             dprefs: crate::discord::DiscordPrefs::load(),
-            ytp: None,
             media: crate::media::Media::new(hwnd, cc.egui_ctx.clone()),
             now: None,
             yt_busy: false,
@@ -570,6 +616,7 @@ impl Starlite {
             player,
             dialog: None,
             popover: None,
+            dl_pop: None,
             fx_pop: None,
             stats: crate::stats::Stats::load(),
             hub: crate::hub::HubState::default(),
@@ -609,10 +656,7 @@ impl Starlite {
             time: 0.0,
             mini: crate::mini::Mini::new(),
         };
-        app.yt_key_input = app.yt.api_key();
-        if app.yt.enabled() {
-            app.start_youtube_player(&cc.egui_ctx);
-        } else if app.view == View::Explore {
+        if !app.yt.enabled() && app.view == View::Explore {
             app.view = app.home_view();
         }
         // Debug: STARLITE_DIALOG=1 opens the new-playlist dialog.
@@ -654,7 +698,7 @@ impl Starlite {
             app.toast(concat!("Updated to Starlite ", env!("CARGO_PKG_VERSION")));
         }
         app.apply_theme(&cc.egui_ctx);
-        if app.yt.enabled() && app.yt.configured() {
+        if app.yt.enabled() {
             app.load_explore(&cc.egui_ctx);
         }
         // Debug: STARLITE_ND_CONNECT / STARLITE_JF_CONNECT=url|user|password connect to a
@@ -695,36 +739,20 @@ impl Starlite {
         View::Hub
     }
 
-    /// YouTube's player (a web view): only made while YouTube is on.
-    fn start_youtube_player(&mut self, ctx: &egui::Context) {
-        if self.ytp.is_some() {
-            return;
-        }
-        let Some(h) = self.hwnd else { return };
-        match YtPlayer::new(h, ctx.clone()) {
-            Ok(mut p) => {
-                p.set_speed(self.fx.speed);
-                self.ytp = Some(p);
-            }
-            Err(e) => self.toast(e),
-        }
-    }
-
-    /// Settings → YouTube → the switch. Off closes YouTube's player (and the
-    /// web view's memory with it); on starts it again and loads Explore.
+    /// Settings → YouTube → the switch.
     pub fn set_youtube(&mut self, ctx: &egui::Context, on: bool) {
         self.yt.set_enabled(on);
         if on {
-            self.start_youtube_player(ctx);
-            if self.yt.configured() && !self.explore.loaded {
+            if !self.explore.loaded {
                 self.load_explore(ctx);
             }
         } else {
             if self.now.as_ref().is_some_and(|t| t.youtube_id().is_some()) {
+                self.audio.stop();
                 self.now = None;
             }
-            self.ytp = None;
             self.explore = ExploreState::default();
+            self.yt_artist = None;
             if self.remote.as_ref().is_some_and(|r| r.server.is_none()) {
                 self.remote = None;
             }
@@ -732,7 +760,7 @@ impl Starlite {
     }
 
     pub fn load_explore(&mut self, ctx: &egui::Context) {
-        if self.explore.loading {
+        if self.explore.loading || !self.yt.enabled() {
             return;
         }
         self.explore.loading = true;
@@ -744,14 +772,250 @@ impl Starlite {
         });
     }
 
+    /// Runs a YouTube Music search, or opens a pasted YouTube song / playlist URL.
+    pub fn search_youtube(&mut self, ctx: &egui::Context) {
+        let q = self.explore.query.trim().to_string();
+        if q.is_empty() {
+            self.explore.last_query.clear();
+            self.explore.search_results = None;
+            self.explore.search_error = None;
+            self.explore.searching = false;
+            return;
+        }
+        if let Some(target) = parse_youtube_url(&q) {
+            self.explore.query.clear();
+            match target {
+                YtLinkTarget::Video(vid) => {
+                    self.toast("Loading YouTube track…");
+                    let (yt, tx, ctx) = (self.yt.clone(), self.jobs_tx.clone(), ctx.clone());
+                    std::thread::spawn(move || {
+                        let _ = tx.send(Job::YtUrlTrack(yt.track_details(&vid)));
+                        ctx.request_repaint();
+                    });
+                }
+                YtLinkTarget::Playlist(list_id) => {
+                    let pl = RemotePlaylist {
+                        id: list_id.clone(),
+                        title: "Loading playlist…".into(),
+                        artist: "YouTube Music".into(),
+                        artwork: None,
+                        permalink: Some(format!("https://music.youtube.com/playlist?list={list_id}")),
+                        track_count: 0,
+                    };
+                    self.open_yt_playlist(ctx, pl);
+                }
+            }
+            return;
+        }
+        self.explore.search_seq += 1;
+        let seq = self.explore.search_seq;
+        let filter = self.explore.filter;
+        self.explore.last_query = q.clone();
+        self.explore.searching = true;
+        self.explore.search_error = None;
+        let (yt, tx, ctx) = (self.yt.clone(), self.jobs_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Job::YtSearch(seq, yt.search(&q, filter)));
+            ctx.request_repaint();
+        });
+    }
+
     pub fn open_yt_playlist(&mut self, ctx: &egui::Context, pl: RemotePlaylist) {
         let id = pl.id.clone();
         self.remote = Some(RemoteView { pl, server: None, linked: false, tracks: None });
         self.view = View::YtPlaylist;
         let (yt, tx, ctx) = (self.yt.clone(), self.jobs_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let r = yt.playlist_tracks(&id);
+            let r = yt.playlist_details(&id).map(|(p, t)| (Some(p), t));
             let _ = tx.send(Job::YtPlaylist(id, r));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn open_yt_album(&mut self, ctx: &egui::Context, album: YtAlbumCard) {
+        let id = album.id.clone();
+        let pl = RemotePlaylist {
+            id: id.clone(),
+            title: album.title,
+            artist: album.artist,
+            artwork: album.artwork,
+            permalink: Some(format!("https://music.youtube.com/browse/{id}")),
+            track_count: 0,
+        };
+        self.remote = Some(RemoteView { pl, server: None, linked: false, tracks: None });
+        self.view = View::YtPlaylist;
+        let (yt, tx, ctx) = (self.yt.clone(), self.jobs_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = yt.album_details(&id).map(|(p, t)| (Some(p), t));
+            let _ = tx.send(Job::YtPlaylist(id, r));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn open_yt_artist(&mut self, ctx: &egui::Context, id: String, name: String, artwork: Option<String>) {
+        self.yt_artist = Some(YtArtistView {
+            id: id.clone(),
+            name,
+            artwork,
+            details: None,
+            rows: std::collections::HashMap::new(),
+            height: 700.0,
+        });
+        self.view = View::YtArtist;
+        let (yt, tx, ctx) = (self.yt.clone(), self.jobs_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = yt.artist_details(&id);
+            let _ = tx.send(Job::YtArtist(id, r));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn start_yt_radio(&mut self, ctx: &egui::Context, track: &Track) {
+        let Some(vid) = track.youtube_id().map(String::from) else { return };
+        self.toast(format!("Starting radio from \u{201c}{}\u{201d}…", track.title));
+        let (yt, tx, ctx) = (self.yt.clone(), self.jobs_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Job::YtRadio(yt.radio(&vid, 25)));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Opens the "Download with metadata to…" glass popover anchored at `anchor`.
+    pub fn open_download_popover(&mut self, ctx: &egui::Context, anchor: Pos2, track: Track) {
+        self.popover = None;
+        self.fx_pop = None;
+        self.out_pop = None;
+        self.nd_menu = None;
+        self.hub.menu = None;
+        if self.server_connected(Server::Navidrome).is_some() && !self.ndst.loaded && !self.ndst.loading {
+            self.load_server(ctx, Server::Navidrome);
+        }
+        self.dl_pop = Some(DownloadPop { anchor, track, open_t: 0.0 });
+    }
+
+    /// Downloads `track` with full embedded metadata + cover art into a local
+    /// playlist, Downloaded Music, or a Navidrome playlist.
+    pub fn start_download(&mut self, ctx: &egui::Context, track: Track, target: DownloadTarget) {
+        let title = track.title.clone();
+        // If targeting a Navidrome playlist and the track isn't already on Navidrome,
+        // ensure Navidrome's music folder is configured (prompt once if not set).
+        let nd_folder = match &target {
+            DownloadTarget::NavidromePlaylist { .. } if !matches!(track.source, Source::Navidrome { .. }) => {
+                match self.nd.music_folder() {
+                    Some(dir) if dir.is_dir() => Some(dir),
+                    _ => {
+                        let picked = rfd::FileDialog::new()
+                            .set_title("Choose your Navidrome music folder")
+                            .pick_folder();
+                        match picked {
+                            Some(dir) => {
+                                self.nd.set_music_folder(Some(dir.clone()));
+                                Some(dir)
+                            }
+                            None => {
+                                self.toast("Download cancelled (no Navidrome music folder selected)");
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => None,
+        };
+
+        let msg = match &target {
+            DownloadTarget::Downloads => format!("Downloading \u{201c}{title}\u{201d}…"),
+            DownloadTarget::LocalPlaylist { name, .. } => format!("Downloading \u{201c}{title}\u{201d} into {name}…"),
+            DownloadTarget::NavidromePlaylist { name, .. } => format!("Downloading \u{201c}{title}\u{201d} into Navidrome · {name}…"),
+        };
+        self.toast(msg);
+
+        let stream_url = self.stream_for(&track);
+        let (yt, nd, tx, ctx) = (self.yt.clone(), self.nd.clone(), self.jobs_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let res: Result<DownloadDone, String> = (|| match &target {
+                DownloadTarget::Downloads | DownloadTarget::LocalPlaylist { .. } => {
+                    let local_track = match &track.source {
+                        Source::YouTube { .. } => yt.download_to_library(&track)?.0,
+                        Source::File { path } => crate::library::file_track(path),
+                        Source::Navidrome { .. } | Source::Jellyfin { .. } => {
+                            let url = stream_url.ok_or("Not connected to music server")?;
+                            let bytes = crate::audio::fetch(&url)?;
+                            let ext = match &track.source {
+                                Source::Navidrome { suffix, .. } if !suffix.is_empty() => suffix.as_str(),
+                                _ => "mp3",
+                            };
+                            let dir = crate::library::downloads_dir();
+                            std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't open Downloads folder: {e}"))?;
+                            let name = format!(
+                                "{} - {}.{}",
+                                crate::youtube::sanitize_filename(&track.artist),
+                                crate::youtube::sanitize_filename(&track.title),
+                                ext
+                            );
+                            let dst = dir.join(crate::youtube::truncate_filename(&name, 150));
+                            std::fs::write(&dst, &bytes).map_err(|e| format!("Couldn't save file: {e}"))?;
+                            let cover = track.artwork.as_deref().and_then(crate::nowplaying::cover_bytes);
+                            let _ = crate::meta::write_tags(
+                                &dst,
+                                &track.title,
+                                &track.artist,
+                                track.album.as_deref(),
+                                track.permalink.as_deref(),
+                                cover.as_deref(),
+                            );
+                            crate::library::file_track(&dst)
+                        }
+                    };
+                    Ok(DownloadDone::Local(local_track))
+                }
+                DownloadTarget::NavidromePlaylist { id, .. } => {
+                    if let Source::Navidrome { song_id, .. } = &track.source {
+                        nd.add_to_playlist(id, song_id)?;
+                        return Ok(DownloadDone::Navidrome { added: true });
+                    }
+                    let folder = nd_folder.ok_or("Navidrome music folder not set")?;
+                    let saved_track = match &track.source {
+                        Source::YouTube { .. } => yt.download_to_folder(&track, &folder)?.0,
+                        Source::File { path } => {
+                            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("m4a");
+                            let artist_dir = crate::youtube::sanitize_filename(&crate::artists::first(&track.artist));
+                            let artist_dir = if artist_dir.is_empty() { "Music".into() } else { artist_dir };
+                            let dst_dir = folder.join(crate::youtube::truncate_filename(&artist_dir, 80));
+                            std::fs::create_dir_all(&dst_dir).map_err(|e| format!("Couldn't create artist folder: {e}"))?;
+                            let fname = format!("{}.{ext}", crate::youtube::sanitize_filename(&track.title));
+                            let dst = dst_dir.join(crate::youtube::truncate_filename(&fname, 140));
+                            std::fs::copy(path, &dst).map_err(|e| format!("Couldn't copy file: {e}"))?;
+                            crate::library::file_track(&dst)
+                        }
+                        Source::Jellyfin { .. } => {
+                            let url = stream_url.ok_or("Not connected to Jellyfin")?;
+                            let bytes = crate::audio::fetch(&url)?;
+                            let artist_dir = crate::youtube::sanitize_filename(&crate::artists::first(&track.artist));
+                            let artist_dir = if artist_dir.is_empty() { "Music".into() } else { artist_dir };
+                            let dst_dir = folder.join(crate::youtube::truncate_filename(&artist_dir, 80));
+                            std::fs::create_dir_all(&dst_dir).map_err(|e| format!("Couldn't create artist folder: {e}"))?;
+                            let fname = format!("{}.mp3", crate::youtube::sanitize_filename(&track.title));
+                            let dst = dst_dir.join(crate::youtube::truncate_filename(&fname, 140));
+                            std::fs::write(&dst, &bytes).map_err(|e| format!("Couldn't save file: {e}"))?;
+                            let cover = track.artwork.as_deref().and_then(crate::nowplaying::cover_bytes);
+                            let _ = crate::meta::write_tags(
+                                &dst,
+                                &track.title,
+                                &track.artist,
+                                track.album.as_deref(),
+                                track.permalink.as_deref(),
+                                cover.as_deref(),
+                            );
+                            crate::library::file_track(&dst)
+                        }
+                        Source::Navidrome { .. } => unreachable!(),
+                    };
+                    let added = nd.scan_and_add_to_playlist(&saved_track.title, &saved_track.artist, id)?;
+                    Ok(DownloadDone::Navidrome { added })
+                }
+            })();
+            let _ = tx.send(Job::YtDownload(target, title, res));
             ctx.request_repaint();
         });
     }
@@ -887,7 +1151,7 @@ impl Starlite {
                 Server::Navidrome => nd.playlist_tracks(&id),
                 Server::Jellyfin => jf.playlist_tracks(&id),
             };
-            let _ = tx.send(Job::YtPlaylist(id, r));
+            let _ = tx.send(Job::YtPlaylist(id, r.map(|t| (None, t))));
             ctx.request_repaint();
         });
     }
@@ -918,29 +1182,131 @@ impl Starlite {
                     self.explore.loading = false;
                     self.explore.loaded = true;
                     match r {
-                        Ok((charts, pls)) => {
-                            self.explore.charts = charts;
-                            self.explore.playlists = pls;
+                        Ok(data) => {
+                            self.explore.charts = data.trending;
+                            self.explore.albums = data.albums;
+                            self.explore.playlists = data.playlists;
+                            self.explore.account_playlists = data.account_playlists;
                             self.explore.error = None;
-                            self.explore.chart_scroll_to = 0.0;
-                            self.explore.pl_scroll_to = 0.0;
+                            self.explore.rows.clear();
                         }
                         Err(e) => self.explore.error = Some(e),
                     }
                 }
-                Job::YtPlaylist(id, r) => {
-                    if let Some(v) = self.remote.as_mut().filter(|v| v.pl.id == id) {
-                        if let (Ok(list), Ok(n)) = (&r, std::env::var("STARLITE_ND_PLAY")) {
-                            if v.server.is_some() {
-                                let list = list.clone();
-                                v.tracks = Some(r);
-                                self.play_list(list, n.parse().unwrap_or(0));
-                                continue;
+                Job::YtSearch(seq, r) => {
+                    if seq == self.explore.search_seq {
+                        self.explore.searching = false;
+                        match r {
+                            Ok(res) => {
+                                self.explore.search_results = Some(res);
+                                self.explore.search_error = None;
                             }
+                            Err(e) => self.explore.search_error = Some(e),
                         }
-                        v.tracks = Some(r);
                     }
                 }
+                Job::YtPlaylist(id, r) => {
+                    if let Some(v) = self.remote.as_mut().filter(|v| v.pl.id == id) {
+                        match r {
+                            Ok((meta, list)) => {
+                                if let Some(m) = meta {
+                                    if !m.title.is_empty() {
+                                        v.pl.title = m.title;
+                                    }
+                                    if !m.artist.is_empty() {
+                                        v.pl.artist = m.artist;
+                                    }
+                                    if m.artwork.is_some() {
+                                        v.pl.artwork = m.artwork;
+                                    }
+                                    if m.track_count > 0 {
+                                        v.pl.track_count = m.track_count;
+                                    }
+                                }
+                                if let Ok(n) = std::env::var("STARLITE_ND_PLAY") {
+                                    if v.server.is_some() {
+                                        let list2 = list.clone();
+                                        v.tracks = Some(Ok(list));
+                                        self.play_list(list2, n.parse().unwrap_or(0));
+                                        continue;
+                                    }
+                                }
+                                v.tracks = Some(Ok(list));
+                            }
+                            Err(e) => v.tracks = Some(Err(e)),
+                        }
+                    }
+                }
+                Job::YtArtist(id, r) => {
+                    if let Some(v) = self.yt_artist.as_mut().filter(|v| v.id == id) {
+                        if let Ok(d) = &r {
+                            v.name = d.name.clone();
+                            if d.artwork.is_some() {
+                                v.artwork = d.artwork.clone();
+                            }
+                        }
+                        v.details = Some(r);
+                    }
+                }
+                Job::YtRadio(r) => match r {
+                    Ok(tracks) if !tracks.is_empty() => {
+                        let n = tracks.len();
+                        self.play_list(tracks, 0);
+                        self.toast(format!("Radio queue ready ({n} songs)"));
+                    }
+                    Ok(_) => self.toast("Couldn't find radio tracks for this song"),
+                    Err(e) => self.toast(e),
+                },
+                Job::YtUrlTrack(r) => match r {
+                    Ok(t) => self.play_list(vec![t], 0),
+                    Err(e) => self.toast(e),
+                },
+                Job::YtDownload(target, title, r) => match r {
+                    Ok(DownloadDone::Local(local_track)) => {
+                        self.lib.scan_downloads();
+                        match target {
+                            DownloadTarget::Downloads => {
+                                self.toast(format!("Downloaded \u{201c}{title}\u{201d} with metadata"));
+                            }
+                            DownloadTarget::LocalPlaylist { id, name } => {
+                                self.lib.add_to(&id, &local_track);
+                                self.toast(format!("Downloaded \u{201c}{title}\u{201d} into {name}"));
+                            }
+                            DownloadTarget::NavidromePlaylist { .. } => {}
+                        }
+                    }
+                    Ok(DownloadDone::Navidrome { added }) => {
+                        let name = match &target {
+                            DownloadTarget::NavidromePlaylist { name, .. } => name.as_str(),
+                            _ => "Navidrome",
+                        };
+                        self.load_server(ctx, Server::Navidrome);
+                        if added {
+                            self.toast(format!("Downloaded \u{201c}{title}\u{201d} into Navidrome · {name}"));
+                        } else {
+                            self.toast(format!("Saved \u{201c}{title}\u{201d} to Navidrome folder (still indexing)"));
+                        }
+                    }
+                    Err(e) => self.toast(format!("Download failed: {e}")),
+                },
+                Job::YtDeviceCode(r) => match r {
+                    Ok(code) => {
+                        ctx.open_url(egui::OpenUrl::new_tab(code.activation_url.clone()));
+                        self.yt_status = Some((true, "Enter the code in your browser to connect YouTube…".into()));
+                        self.yt_device_code = Some(code.clone());
+                        let (yt, tx, ctx) = (self.yt.clone(), self.jobs_tx.clone(), ctx.clone());
+                        std::thread::spawn(move || {
+                            let res = yt.poll_tv_sign_in(&code);
+                            let _ = tx.send(Job::YtSignIn(res));
+                            ctx.request_repaint();
+                        });
+                    }
+                    Err(e) => {
+                        self.yt_busy = false;
+                        self.yt_device_code = None;
+                        self.yt_status = Some((false, e));
+                    }
+                },
                 Job::BgImage(path, img) => {
                     if self.bg_for.as_ref() == Some(&path) {
                         if path.is_some() && img.is_none() {
@@ -962,10 +1328,11 @@ impl Starlite {
                 }
                 Job::YtSignIn(r) => {
                     self.yt_busy = false;
+                    self.yt_device_code = None;
                     match r {
                         Ok(name) => {
                             self.yt_status = Some((true, format!("Signed in as {name}")));
-                            self.explore = ExploreState::default();
+                            self.explore.loaded = false;
                             self.load_explore(ctx);
                         }
                         Err(e) => self.yt_status = Some((false, e)),
@@ -1013,17 +1380,6 @@ impl Starlite {
                         Err(e) => self.st(s).error = Some(e),
                     }
                 }
-                Job::YtKeyTest(r) => {
-                    self.yt_busy = false;
-                    match r {
-                        Ok(()) => {
-                            self.yt_status = Some((true, "API key works".into()));
-                            self.explore = ExploreState::default();
-                            self.load_explore(ctx);
-                        }
-                        Err(e) => self.yt_status = Some((false, e)),
-                    }
-                }
             }
         }
     }
@@ -1039,39 +1395,25 @@ impl Starlite {
         self.play_track(self.queue[i].clone());
     }
 
-    /// Start a song on the right engine: YouTube's player or the audio engine.
+    /// Start a song on Starlite's native audio engine (local, server, or YouTube).
     pub fn play_track(&mut self, t: Track) {
         self.now = Some(t.clone());
         self.play_serial += 1;
-        if let Some(id) = t.youtube_id() {
-            self.audio.stop();
-            let vol = self.player.effective_volume();
-            match self.ytp.as_mut() {
-                Some(p) => p.load(id, vol),
-                None if !self.yt.enabled() => self.toast("YouTube is turned off (Settings → YouTube)"),
-                None => self.toast("The YouTube player isn't available (WebView2 missing?)"),
+        let stream = self.stream_for(&t);
+        if stream.is_none() {
+            match t.source {
+                Source::Navidrome { .. } => self.toast("Connect to Navidrome to play this song"),
+                Source::Jellyfin { .. } => self.toast("Connect to Jellyfin to play this song"),
+                Source::YouTube { .. } if !self.yt.enabled() => self.toast("YouTube is turned off (Settings → YouTube)"),
+                _ => {}
             }
-        } else {
-            if let Some(p) = self.ytp.as_mut() {
-                p.stop();
-            }
-            let stream = self.stream_for(&t);
-            if stream.is_none() {
-                match t.source {
-                    Source::Navidrome { .. } => self.toast("Connect to Navidrome to play this song"),
-                    Source::Jellyfin { .. } => self.toast("Connect to Jellyfin to play this song"),
-                    _ => {}
-                }
-            }
-            self.audio.play(t, stream);
         }
+        self.audio.play(t, stream);
     }
 
     /// (position, length) in seconds of whatever is playing.
     pub fn playback_position(&self) -> (f64, f64) {
-        if self.now_is_youtube() {
-            self.ytp.as_ref().map(|p| p.position()).unwrap_or((0.0, 0.0))
-        } else if self.now.is_some() {
+        if self.now.is_some() {
             self.audio.position()
         } else {
             (0.0, 0.0)
@@ -1079,13 +1421,7 @@ impl Starlite {
     }
 
     pub fn seek_to(&mut self, secs: f64) {
-        if self.now_is_youtube() {
-            if let Some(p) = self.ytp.as_mut() {
-                p.seek(secs);
-            }
-        } else {
-            self.audio.seek((secs.max(0.0) * 1000.0) as u64);
-        }
+        self.audio.seek((secs.max(0.0) * 1000.0) as u64);
     }
 
     /// New song: fetch its cover colours and its lyrics.
@@ -1164,19 +1500,11 @@ impl Starlite {
 
     /// A dropdown or dialog is open: the page under it must not react.
     pub fn overlay_open(&self) -> bool {
-        self.fx_pop.is_some() || self.out_pop.is_some() || self.hub.menu.is_some() || self.popover.is_some() || self.dialog.is_some() || self.nd_menu.is_some() || self.color_pick.is_some() || self.updater.open || self.welcome.is_some() || self.font_menu.is_some()
-    }
-
-    pub fn now_is_youtube(&self) -> bool {
-        self.now.as_ref().is_some_and(|t| t.youtube_id().is_some())
+        self.fx_pop.is_some() || self.out_pop.is_some() || self.hub.menu.is_some() || self.popover.is_some() || self.dl_pop.is_some() || self.dialog.is_some() || self.nd_menu.is_some() || self.color_pick.is_some() || self.updater.open || self.welcome.is_some() || self.font_menu.is_some()
     }
 
     pub fn playback_status(&self) -> Status {
-        if self.now_is_youtube() {
-            self.ytp.as_ref().map(|p| p.status.clone()).unwrap_or(Status::Idle)
-        } else {
-            self.audio.status()
-        }
+        self.audio.status()
     }
 
     pub fn sign_in_youtube(&mut self, ctx: &egui::Context) {
@@ -1184,30 +1512,11 @@ impl Starlite {
             return;
         }
         self.yt_busy = true;
-        self.yt_status = Some((true, "Finish signing in in your browser…".into()));
+        self.yt_device_code = None;
+        self.yt_status = Some((true, "Requesting sign-in code from YouTube…".into()));
         let (yt, tx, ctx) = (self.yt.clone(), self.jobs_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let c2 = ctx.clone();
-            let r = yt.sign_in(move |url| {
-                c2.open_url(egui::OpenUrl::new_tab(url));
-                c2.request_repaint();
-            });
-            let _ = tx.send(Job::YtSignIn(r));
-            ctx.request_repaint();
-        });
-    }
-
-    pub fn save_youtube_key(&mut self, ctx: &egui::Context) {
-        self.yt.set_api_key(&self.yt_key_input);
-        if self.yt_key_input.trim().is_empty() {
-            self.yt_status = None;
-            return;
-        }
-        self.yt_busy = true;
-        self.yt_status = None;
-        let (yt, tx, ctx) = (self.yt.clone(), self.jobs_tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(Job::YtKeyTest(yt.test()));
+            let _ = tx.send(Job::YtDeviceCode(yt.request_tv_device_code()));
             ctx.request_repaint();
         });
     }
@@ -1242,15 +1551,15 @@ impl Starlite {
     }
 
     /// Keeps the song that follows lined up in the audio engine, so it
-    /// starts without a gap (or with the crossfade). YouTube songs can't be.
+    /// starts without a gap (or with the crossfade) — works for local, server, and YouTube.
     fn line_up_next(&mut self) {
-        let playing = !self.now_is_youtube() && matches!(self.audio.status(), Status::Playing | Status::Paused);
+        let playing = matches!(self.audio.status(), Status::Playing | Status::Paused);
         if !playing {
             self.lined_up = None;
             return;
         }
         let serial = self.audio.serial();
-        let want = self.following(true, true).filter(|&i| self.queue[i].youtube_id().is_none()).map(|i| (serial, i, self.queue[i].id.clone()));
+        let want = self.following(true, true).map(|i| (serial, i, self.queue[i].id.clone()));
         if want == self.lined_up {
             return;
         }
@@ -1278,7 +1587,14 @@ impl Starlite {
 
     pub fn open_dialog(&mut self, add_after: Option<Track>) {
         self.popover = None;
-        self.dialog = Some(Dialog { name: String::new(), cover: Cover::Preset("disc-3".into()), error: None, open_t: 0.0, add_after, import: None, under: None });
+        self.dl_pop = None;
+        self.dialog = Some(Dialog { name: String::new(), cover: Cover::Preset("disc-3".into()), error: None, open_t: 0.0, add_after, download_after: None, import: None, under: None });
+    }
+
+    pub fn open_download_dialog(&mut self, download_after: Track) {
+        self.popover = None;
+        self.dl_pop = None;
+        self.dialog = Some(Dialog { name: String::new(), cover: Cover::Preset("disc-3".into()), error: None, open_t: 0.0, add_after: None, download_after: Some(download_after), import: None, under: None });
     }
 
     // ── Navigation ─────────────────────────────────────────────────
@@ -1366,8 +1682,9 @@ impl Starlite {
             View::YtPlaylist => match self.remote.as_ref() {
                 Some(RemoteView { server: Some(s), linked: true, pl, .. }) => Some(NavKey::NdLink(*s, pl.id.clone())),
                 Some(RemoteView { server: Some(s), .. }) => Some(NavKey::Server(*s)),
-                _ => None,
+                _ => Some(NavKey::Explore),
             },
+            View::YtArtist => Some(NavKey::Explore),
         }
     }
 
@@ -2088,6 +2405,10 @@ impl Starlite {
                 self.lib.add_to(&id, &t);
                 self.toast(format!("Added to {name}"));
             }
+            if let Some(t) = d.download_after {
+                let ctx = ui.ctx().clone();
+                self.start_download(&ctx, t, DownloadTarget::LocalPlaylist { id: id.clone(), name });
+            }
             self.view = View::Playlist(id);
         }
     }
@@ -2162,6 +2483,145 @@ impl Starlite {
             self.open_dialog(Some(track));
         } else if (back.clicked() && !back.interact_pointer_pos().is_some_and(|p| panel.contains(p))) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.popover = None;
+        }
+    }
+
+    /// Liquid Glass popover for downloading a song with full metadata into
+    /// Downloaded Music, Liked Music, a local playlist, or a Navidrome playlist.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_download_popover(&mut self, ui: &mut egui::Ui, icons: &mut Icons, ppp: f32, dt: f32, full: Rect, time: f32, nav_w: f32, animating: &mut bool) {
+        let theme = self.theme;
+        let ctx = ui.ctx().clone();
+        let Some(pop) = self.dl_pop.as_mut() else { return };
+        pop.open_t = (pop.open_t + dt * 8.0).min(1.0);
+        if pop.open_t < 1.0 {
+            *animating = true;
+        }
+        let ot = smooth(pop.open_t);
+        let anchor = pop.anchor;
+        let track = pop.track.clone();
+
+        let back = ui.interact(full, ui.id().with("dl_pop_back"), Sense::click());
+        let local_lists: Vec<(String, String, Cover)> = self
+            .lib
+            .user_playlists()
+            .map(|p| (p.id.clone(), p.name.clone(), p.cover.clone()))
+            .collect();
+        let nd_connected = self.server_connected(Server::Navidrome).is_some();
+        let nd_loading = self.ndst.loading;
+        let nd_lists: Vec<RemotePlaylist> = if nd_connected { self.ndst.playlists.clone() } else { Vec::new() };
+
+        let row_h = 38.0;
+        let w = 290.0;
+        let header_h = 54.0;
+        let local_rows = 2 + local_lists.len() + 1; // Downloaded + Liked + user playlists + New playlist
+        let nd_extra = if nd_connected {
+            28.0 + (nd_lists.len().max(1)) as f32 * row_h
+        } else {
+            0.0
+        };
+        let content_h = local_rows as f32 * row_h + nd_extra + 8.0;
+        let max_h = (full.height() - 120.0).clamp(220.0, 440.0);
+        let h = (header_h + content_h).min(max_h);
+
+        let left = (anchor.x - w * 0.5).clamp(nav_w + 10.0, (full.right() - w - 10.0).max(nav_w + 10.0));
+        // Open above the anchor if there's room (e.g. player bar), else below (e.g. top cards).
+        let top = if anchor.y - 20.0 - h >= 16.0 {
+            anchor.y - 20.0 - h + 10.0 * (1.0 - ot)
+        } else {
+            (anchor.y + 20.0).min(full.bottom() - h - 16.0) - 10.0 * (1.0 - ot)
+        };
+        let panel = Rect::from_min_size(pos2(left, top), vec2(w, h));
+        let mut els = vec![El::rect(panel, ppp, 20.0, 1.0, 10.0, Kind::Glass, 0.0, 0.0)];
+        let slot = ui.painter().add(egui::Shape::Noop);
+        let p = ui.painter().clone();
+        let fg = theme.text().gamma_multiply(ot);
+        let dim = theme.text_dim().gamma_multiply(ot);
+        p.text(pos2(panel.left() + 18.0, panel.top() + 20.0), Align2::LEFT_CENTER, "Download with metadata", font(13.0, "semibold"), dim);
+        text_trunc(&p, pos2(panel.left() + 18.0, panel.top() + 38.0), Align2::LEFT_CENTER, &format!("{} — {}", track.title, track.artist), font(12.0, "regular"), fg, w - 36.0);
+
+        let mut picked: Option<DownloadTarget> = None;
+        let mut new_pl = false;
+
+        let scroll_rect = Rect::from_min_max(pos2(panel.left() + 6.0, panel.top() + header_h), pos2(panel.right() - 6.0, panel.bottom() - 8.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(scroll_rect));
+        child.set_clip_rect(scroll_rect);
+        let from_el = els.len();
+
+        egui::ScrollArea::vertical().id_salt("dl_pop_scroll").auto_shrink([false, false]).show(&mut child, |ui| {
+            let rw = scroll_rect.width() - 4.0;
+            let mut draw_item = |ui: &mut egui::Ui, idx: usize, icon_kind: Option<&'static str>, cover_opt: Option<&Cover>, label: &str| -> bool {
+                let (r, resp) = ui.allocate_exact_size(vec2(rw, row_h), Sense::click());
+                let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                let id = ui.id().with(("dl_pop_row", idx));
+                let hv = ui.ctx().animate_bool_with_time(id.with("h"), resp.hovered(), 0.12);
+                let rr = r.shrink2(vec2(2.0, 2.0));
+                if hv > 0.001 {
+                    els.push(El::rect(rr, ppp, 10.0, hv, 2.0, Kind::Layered, 0.3, 0.0));
+                }
+                let c = Rect::from_center_size(pos2(rr.left() + 20.0, rr.center().y), Vec2::splat(26.0));
+                if let Some(cov) = cover_opt {
+                    playlist_cover(ui, icons, c, cov, 6.0, theme);
+                } else if let Some(ic) = icon_kind {
+                    icons.paint(ui, ic, c.center(), 16.5, fg);
+                }
+                text_trunc(ui.painter(), pos2(rr.left() + 42.0, rr.center().y), Align2::LEFT_CENTER, label, font(13.5, "semibold"), fg, rr.width() - 50.0);
+                resp.clicked()
+            };
+
+            let mut idx = 0usize;
+            if draw_item(ui, idx, Some("download"), None, "Downloaded Music") {
+                picked = Some(DownloadTarget::Downloads);
+            }
+            idx += 1;
+            if draw_item(ui, idx, Some("heart"), None, "Liked Music") {
+                picked = Some(DownloadTarget::LocalPlaylist { id: LIKED_ID.to_string(), name: "Liked Music".into() });
+            }
+            idx += 1;
+            for (id_s, name, cov) in &local_lists {
+                if draw_item(ui, idx, None, Some(cov), name) {
+                    picked = Some(DownloadTarget::LocalPlaylist { id: id_s.clone(), name: name.clone() });
+                }
+                idx += 1;
+            }
+            if draw_item(ui, idx, Some("plus"), None, "New playlist…") {
+                new_pl = true;
+            }
+            idx += 1;
+
+            if nd_connected {
+                let (hr, _) = ui.allocate_exact_size(vec2(rw, 26.0), Sense::hover());
+                ui.painter().hline(hr.left() + 10.0..=hr.right() - 10.0, hr.top() + 4.0, egui::Stroke::new(1.0_f32, theme.hairline().gamma_multiply(0.7)));
+                ui.painter().text(pos2(hr.left() + 12.0, hr.bottom() - 7.0), Align2::LEFT_CENTER, "Navidrome playlists", font(11.5, "semibold"), dim);
+                if nd_lists.is_empty() {
+                    let (mr, _) = ui.allocate_exact_size(vec2(rw, row_h), Sense::hover());
+                    let msg = if nd_loading { "Loading Navidrome playlists…" } else { "No playlists on Navidrome" };
+                    ui.painter().text(pos2(mr.left() + 14.0, mr.center().y), Align2::LEFT_CENTER, msg, font(12.5, "regular"), dim);
+                } else {
+                    for pl in &nd_lists {
+                        if draw_item(ui, idx, Some("navidrome"), None, &pl.title) {
+                            picked = Some(DownloadTarget::NavidromePlaylist { id: pl.id.clone(), name: pl.title.clone() });
+                        }
+                        idx += 1;
+                    }
+                }
+            }
+        });
+        crate::appearance::clip_els(&mut els, from_el, scroll_rect, ppp);
+
+        let mut frame = self.base_frame(full, ppp, time, nav_w);
+        frame.overlay = true;
+        self.set_frame(ui, slot, full, frame, &els);
+
+        if let Some(target) = picked {
+            self.sound.click();
+            self.dl_pop = None;
+            self.start_download(&ctx, track, target);
+        } else if new_pl {
+            self.sound.click();
+            self.open_download_dialog(track);
+        } else if (back.clicked() && !back.interact_pointer_pos().is_some_and(|p| panel.contains(p))) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.dl_pop = None;
         }
     }
 }
@@ -2256,21 +2716,16 @@ impl Starlite {
     pub fn run_actions(&mut self, ctx: &egui::Context, actions: Vec<Action>, track: Option<Track>) {
         for a in actions {
             match a {
-                Action::TogglePlay => {
-                    let yt = self.now_is_youtube();
-                    match self.playback_status() {
-                        Status::Playing if yt => self.ytp.as_ref().map(|p| p.pause()).unwrap_or(()),
-                        Status::Paused if yt => self.ytp.as_ref().map(|p| p.play()).unwrap_or(()),
-                        Status::Playing => self.audio.pause(),
-                        Status::Paused => self.audio.resume(),
-                        Status::Loading => {}
-                        _ => {
-                            if let Some(t) = track.clone() {
-                                self.play_track(t);
-                            }
+                Action::TogglePlay => match self.playback_status() {
+                    Status::Playing => self.audio.pause(),
+                    Status::Paused => self.audio.resume(),
+                    Status::Loading => {}
+                    _ => {
+                        if let Some(t) = track.clone() {
+                            self.play_track(t);
                         }
                     }
-                }
+                },
                 Action::Next => self.step(true, false),
                 Action::Prev => self.step(false, false),
                 Action::Like => {
@@ -2289,11 +2744,17 @@ impl Starlite {
                         }
                     }
                 }
+                Action::Download(anchor) => {
+                    if let Some(t) = track.clone() {
+                        self.open_download_popover(ctx, anchor, t);
+                    }
+                }
                 Action::OpenLink(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
                 Action::Seek(s) => self.seek_to(s),
                 Action::ToggleFullscreen => {
                     self.fullscreen = !self.fullscreen && self.now.is_some();
                     self.popover = None;
+                    self.dl_pop = None;
                     self.fx_pop = None;
                     self.out_pop = None;
                 }
@@ -2312,9 +2773,6 @@ impl Starlite {
                     // Still turned down while a shelf preview plays.
                     let v = v * self.shelf.duck;
                     self.audio.set_volume(v);
-                    if let Some(p) = &self.ytp {
-                        p.set_volume(v);
-                    }
                 }
             }
         }
@@ -2373,29 +2831,7 @@ impl eframe::App for Starlite {
         let finished = self.audio.finished();
         if finished != self.last_finished {
             self.last_finished = finished;
-            if !self.now_is_youtube() {
-                self.step(true, true);
-            }
-        }
-        // Any click that reaches Starlite (clicks on the video go to the
-        // player itself) takes keyboard focus back for text fields.
-        if ctx.input(|i| i.pointer.any_pressed()) {
-            if let Some(p) = &self.ytp {
-                p.focus_app();
-            }
-        }
-        let yt_events = self.ytp.as_mut().map(|p| p.poll()).unwrap_or_default();
-        for e in yt_events {
-            match e {
-                YtEvent::Ended => self.step(true, true),
-                // Unplayable video (e.g. embedding disabled): skip ahead.
-                YtEvent::Error if self.queue.len() > 1 => {
-                    self.qi = (self.qi + 1) % self.queue.len();
-                    let t = self.queue[self.qi].clone();
-                    self.play_track(t);
-                }
-                YtEvent::Error => {}
-            }
+            self.step(true, true);
         }
         if self.now.as_ref().map(|t| &t.id) != self.palette_for.as_ref() {
             self.on_track_changed(ctx);
@@ -2501,37 +2937,18 @@ impl eframe::App for Starlite {
             }
 
             // Page content.
-            // YouTube video card, bottom-right above the player bar. YouTube's
-            // embed rules want the player visible while it plays.
-            self.card = (self.now_is_youtube() && !in_fs).then(|| {
-                Rect::from_min_size(
-                    pos2(full.right() - 18.0 - VIDEO[0] - 16.0, bar.top() - 14.0 - VIDEO[1] - 16.0),
-                    vec2(VIDEO[0] + 16.0, VIDEO[1] + 16.0),
-                )
-            });
-            if let Some(c) = self.card {
-                els.push(El::rect(c, ppp, 20.0, 1.0, 10.0, Kind::Glass, 0.0, 0.0));
-            }
-            let mut video = self.card.map(|c| c.shrink(8.0));
+            self.card = None;
             if in_fs {
                 // Fullscreen Now Playing takes over the whole window.
                 let area = Rect::from_min_max(pos2(40.0, 56.0), pos2(full.right() - 40.0, bar.top() - 24.0));
-                let v = self.now_playing_view(ui, &mut icons, &mut els, ppp, dt, area, fs, &mut animating);
-                if let Some(r) = v {
-                    els.push(El::rect(r.expand(8.0), ppp, 20.0, 1.0, 12.0, Kind::Glass, 0.0, 0.0));
-                }
-                video = v;
+                self.now_playing_view(ui, &mut icons, &mut els, ppp, dt, area, fs, &mut animating);
             } else {
-                let right = self.card.map(|c| c.left() - 16.0).unwrap_or(full.right() - 32.0);
-                let content = Rect::from_min_max(pos2(nav_w + 32.0, 0.0), pos2(right, bar.top() - 16.0));
+                let content = Rect::from_min_max(pos2(nav_w + 32.0, 0.0), pos2(full.right() - 32.0, bar.top() - 16.0));
                 self.draw_page(ui, &mut icons, &mut els, ppp, dt, content, &mut animating);
                 // Window buttons (hidden in fullscreen).
                 self.window_buttons(ui, &mut icons, &mut els, ppp, full);
             }
             self.shelf_after_frame(dt);
-            if let Some(p) = self.ytp.as_mut() {
-                p.place(video);
-            }
 
             // Player bar.
             let track = self.current_track();
@@ -2593,6 +3010,9 @@ impl eframe::App for Starlite {
             }
             if self.popover.is_some() {
                 self.draw_popover(ui, &mut icons, ppp, dt, full, time, nav_w, &mut animating);
+            }
+            if self.dl_pop.is_some() {
+                self.draw_download_popover(ui, &mut icons, ppp, dt, full, time, nav_w, &mut animating);
             }
             if self.dialog.is_some() {
                 self.draw_dialog(ui, &mut icons, ppp, dt, full, time, nav_w, &mut animating);
@@ -2669,14 +3089,6 @@ impl eframe::App for Starlite {
         crate::win::note_focus(focused);
         if let Some(m) = monitor {
             crate::win::note_monitor(m.x * nppp, m.y * nppp);
-        }
-        // Linux: the YouTube player is a GTK widget; GTK needs its turn.
-        #[cfg(target_os = "linux")]
-        if self.ytp.is_some() {
-            while gtk::events_pending() {
-                gtk::main_iteration_do(false);
-            }
-            ctx.request_repaint_after(Duration::from_millis(16));
         }
         let away = minimized || !crate::win::app_in_front(self.mini_hwnd());
         let playing = matches!(self.playback_status(), Status::Playing | Status::Loading);

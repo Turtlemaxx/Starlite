@@ -733,6 +733,7 @@ impl Starlite {
             Source::Jellyfin { item_id } => self.jf.preview_url(item_id),
             _ => None,
         });
+        let yt = self.yt.clone();
         let sh = &mut self.shelf;
         match &preview_for {
             Some(t) => {
@@ -740,7 +741,7 @@ impl Starlite {
                     sh.sent_volume = volume;
                     sh.preview.set_volume(volume);
                 }
-                sh.preview.play(t, stream, online);
+                sh.preview.play(t, stream, online, yt);
             }
             None => sh.preview.stop(),
         }
@@ -913,9 +914,6 @@ impl Starlite {
             }
             text_trunc(&fp, pos2(x, y - 22.0), Align2::LEFT_BOTTOM, &t.artist, font(17.0, "semibold"), col(dim, 1.0), w);
             text_trunc(&fp, pos2(x, y - 46.0), Align2::LEFT_BOTTOM, &t.title, font(32.0, "bold"), col(text, 1.0), w);
-            if t.youtube_id().is_some() && !pl.leaving {
-                text_trunc(&fp, pos2(x, y - 92.0), Align2::LEFT_BOTTOM, "No preview for YouTube songs", font(12.5, "regular"), col(dim, 0.8), w);
-            }
         }
         // Equalizer: the preview's sound in seven bands, right of the disc.
         let db = band_db(sh.preview.levels.get());
@@ -973,9 +971,6 @@ impl Starlite {
             sh.duck_sent = sh.duck;
             let v = self.player.effective_volume() * self.shelf.duck;
             self.audio.set_volume(v);
-            if let Some(p) = &self.ytp {
-                p.set_volume(v);
-            }
         }
     }
 }

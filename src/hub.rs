@@ -12,7 +12,7 @@ use crate::glass::{El, Kind};
 use crate::icons::Icons;
 use crate::lfmstats::{Fetch, LfmStats};
 use crate::library::Track;
-use crate::pages::{card_row, Card};
+use crate::pages::{card_row, card_row_ex, Card, CardAct};
 use crate::stats::{duration_text, minutes_text, thousands, Range, Summary};
 use crate::stream::Server;
 use crate::widgets::{cover, font, pill, primary, text_trunc};
@@ -192,6 +192,7 @@ impl Starlite {
         let height = self.hub.height;
         let mut used = 0.0;
         let mut play: Option<(Vec<Track>, usize)> = None;
+        let mut dl_card: Option<(Track, Pos2)> = None;
         let mut open: Option<(Server, crate::youtube::RemotePlaylist)> = None;
         let mut sa = egui::ScrollArea::vertical().id_salt("hub_scroll").auto_shrink([false, false]);
         // Debug: STARLITE_HUB_SCROLL=<points> starts the Hub scrolled down that far.
@@ -237,8 +238,10 @@ impl Starlite {
                         let cards: Vec<Card> = recent.iter().map(|t| Card { art: t.artwork.clone(), title: t.title.clone(), sub: t.artist.clone() }).collect();
                         let b = Rect::from_min_size(pos2(x, y), vec2(w, 236.0));
                         let (mut s, mut st) = self.hub.rows.get("recent").copied().unwrap_or_default();
-                        if let Some(i) = card_row(ui, icons, els, ppp, dt, b, "Recently Played", "", &cards, &mut s, &mut st, false, None, theme, animating, "hub_recent", false, false) {
-                            play = Some((recent.clone(), i));
+                        match card_row_ex(ui, icons, els, ppp, dt, b, "Recently Played", "", &cards, &mut s, &mut st, false, None, theme, animating, "hub_recent", false, false, true) {
+                            Some(CardAct::Play(i)) => play = Some((recent.clone(), i)),
+                            Some(CardAct::Download(i, at)) => dl_card = Some((recent[i].clone(), at)),
+                            None => {}
                         }
                         self.hub.rows.insert("recent".into(), (s, st));
                         y = b.bottom() + 20.0;
@@ -275,6 +278,10 @@ impl Starlite {
         if let Some((list, i)) = play {
             self.sound.click();
             self.play_list(list, i);
+        }
+        if let Some((t, at)) = dl_card {
+            self.sound.click();
+            self.open_download_popover(&ctx, at, t);
         }
         if let Some((srv, pl)) = open {
             self.sound.click();

@@ -269,7 +269,7 @@ pub fn filter_tracks(tracks: &[crate::library::Track], query: &str) -> Vec<usize
 /// A glass search field: magnifier, text, and an x to clear it. Ctrl+F
 /// focuses it, Esc clears it.
 #[allow(clippy::too_many_arguments)]
-pub fn search_field(ui: &mut Ui, icons: &mut Icons, els: &mut Vec<El>, ppp: f32, id: Id, rect: Rect, value: &mut String, hint: &str, theme: Theme) {
+pub fn search_field(ui: &mut Ui, icons: &mut Icons, els: &mut Vec<El>, ppp: f32, id: Id, rect: Rect, value: &mut String, hint: &str, theme: Theme) -> Response {
     if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
         ui.memory_mut(|m| m.request_focus(id));
     }
@@ -309,6 +309,7 @@ pub fn search_field(ui: &mut Ui, icons: &mut Icons, els: &mut Vec<El>, ppp: f32,
             ui.memory_mut(|m| m.request_focus(id));
         }
     }
+    resp
 }
 
 #[cfg(test)]
